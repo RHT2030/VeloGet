@@ -1,0 +1,33 @@
+{
+  "manifest_version": 3,
+  "name": "VeloGet — Send to desktop",
+  "version": "2.0.1",
+  "version_name": "VeloGet 2.0.1",
+  "description": "Automatically hand off eligible direct downloads (ISOs, subtitles, media, archives, docs) to VeloGet, or pick video/subtitle tracks.",
+  "permissions": ["activeTab", "alarms", "contextMenus", "downloads", "scripting", "storage"],
+  "optional_permissions": ["cookies"],
+  "optional_host_permissions": ["http://*/*", "https://*/*"],
+  "host_permissions": ["http://127.0.0.1/*"],
+  "icons": {"16": "icon-16.png", "32": "icon-32.png", "48": "icon-48.png", "128": "icon-128.png"},
+  "background": {"scripts": ["shared.js", "override.js", "takeover.js", "media.js", "media-background.js", "background.js"]},
+  "commands": {
+    "wayline-browser-only": {
+      "suggested_key": {"default": "Alt+Shift+Y"},
+      "description": "Keep the next eligible link download in this tab in the browser"
+    }
+  },
+  "action": {
+    "default_title": "VeloGet",
+    "default_popup": "popup.html",
+    "default_icon": {"16": "icon-16.png", "32": "icon-32.png"}
+  },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "wayline-downloads@wayline.local",
+      "strict_min_version": "140.0",
+      "data_collection_permissions": {
+        "required": ["authenticationInfo", "browsingActivity", "websiteContent"]
+      }
+    }
+  }
+}

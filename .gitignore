@@ -1,0 +1,31 @@
+# Build & release artifacts
+build/
+release/
+dist/
+*.spec
+*.msi
+*.zip
+
+# Python caches & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+
+# Test & runtime scratch directories
+.manager-test-*/
+.transfer-test-*/
+.hls-test-*/
+.refresh-test-*/
+.scheduler-test-*/
+.grab-schedule-*/
+.quota-test-*/
+.wayline-*/
+wayline.log
+
+# Local reverse-engineering inspection notes (do not ship)
+inspection/
+render_designs.py

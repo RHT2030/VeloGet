@@ -1,0 +1,67 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui" xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+  <Package Name="VeloGet" Manufacturer="VeloGet Contributors" Version="2.0.1"
+           Language="1033" Scope="perUser" UpgradeCode="C0C53286-9B66-42E8-A4AA-985469605C99">
+    <SummaryInformation Description="VeloGet — Open-Source Windows Download Manager"
+                        Manufacturer="VeloGet Contributors"/>
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of VeloGet is already installed." />
+    <util:CloseApplication Id="CloseVeloGet" Target="VeloGet.exe" CloseMessage="yes" RebootPrompt="yes" Timeout="15"/>
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high"/>
+    <Icon Id="VeloGetIcon" SourceFile="$(Payload)\_internal\assets\veloget.ico"/>
+    <Property Id="ARPPRODUCTICON" Value="VeloGetIcon"/>
+    <Property Id="ARPCOMMENTS" Value="Open-source multi-segment Windows download manager."/>
+    <Property Id="REINSTALLMODE" Value="amus"/>
+    <Property Id="VELOGET_SIGNIN_CHOICE">
+      <RegistrySearch Id="ReadSignInChoice" Root="HKCU" Key="Software\VeloGet\Preferences"
+                      Name="SignInChoice" Type="raw"/>
+    </Property>
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Launch VeloGet"/>
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1"/>
+    <SetProperty Id="VeloGetSignInCommand" Before="WriteRegistryValues" Sequence="execute"
+                 Value="&quot;[INSTALLFOLDER]VeloGet.exe&quot; --tray" Condition="VELOGET_SIGNIN_CHOICE &lt;&gt; &quot;off&quot;"/>
+    <SetProperty Id="WixShellExecTarget" Value="[INSTALLFOLDER]VeloGet.exe" After="ExecuteAction" Sequence="ui"/>
+    <CustomAction Id="LaunchApplication" DllEntry="WixShellExec" Impersonate="yes" BinaryRef="Wix4UtilCA_X86"/>
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="Programs" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="VeloGet"/>
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder"/>
+    <StandardDirectory Id="DesktopFolder"/>
+
+    <Feature Id="VeloGet" Title="VeloGet" Level="1">
+      <Files Directory="INSTALLFOLDER" Include="$(Payload)\**"/>
+      <Component Directory="INSTALLFOLDER" Id="SignInRegistration"
+                 Guid="A954F214-CC64-4595-BA8A-F3177D064A34">
+        <RegistryValue Root="HKCU" Key="Software\VeloGet\Setup" Name="SignInRegistration"
+                       Type="integer" Value="1" KeyPath="yes"/>
+        <RegistryValue Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Run" Name="VeloGet"
+                       Type="string" Value="[VeloGetSignInCommand]"/>
+      </Component>
+      <Component Directory="ProgramMenuFolder" Id="VeloGetStartShortcut" Guid="9877A44B-9ACE-409F-8973-D547B08789E8">
+        <Shortcut Id="VeloGetShortcut" Name="VeloGet"
+                  Description="Open-source multi-segment Windows download manager"
+                  Target="[INSTALLFOLDER]VeloGet.exe"
+                  WorkingDirectory="INSTALLFOLDER" Icon="VeloGetIcon"/>
+        <RegistryValue Root="HKCU" Key="Software\VeloGet\Setup" Name="StartMenuShortcut" Value="1"
+                       Type="integer" KeyPath="yes"/>
+      </Component>
+      <Component Directory="DesktopFolder" Id="VeloGetDesktopShortcut" Guid="6F73A12B-4E91-4B8E-9C4D-1A84E32F90B2">
+        <Shortcut Id="DesktopShortcut" Name="VeloGet"
+                  Description="Open-source multi-segment Windows download manager"
+                  Target="[INSTALLFOLDER]VeloGet.exe"
+                  WorkingDirectory="INSTALLFOLDER" Icon="VeloGetIcon"/>
+        <RegistryValue Root="HKCU" Key="Software\VeloGet\Setup" Name="DesktopShortcut" Value="1"
+                       Type="integer" KeyPath="yes"/>
+      </Component>
+    </Feature>
+
+    <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER"/>
+    <UI>
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="InstallDirDlg" Order="10" Condition="NOT Installed AND NOT PATCH"/>
+      <Publish Dialog="InstallDirDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="10"/>
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchApplication"
+               Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 and NOT Installed"/>
+    </UI>
+  </Package>
+</Wix>

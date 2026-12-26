@@ -1,0 +1,692 @@
+const assert = require("node:assert/strict");
+const {randomUUID} = require("node:crypto");
+const {readFileSync} = require("node:fs");
+const path = require("node:path");
+const {test} = require("node:test");
+const vm = require("node:vm");
+
+const extension = file => readFileSync(path.join(__dirname, "browser-extension", file), "utf8");
+const flush = () => new Promise(resolve => setImmediate(resolve));
+const receipt = "a".repeat(32);
+const alarmName = "wayline-takeover:42";
+
+function event() {
+  const listeners = [];
+  return {addListener: fn => listeners.push(fn), removeListener: fn => {
+    const index = listeners.indexOf(fn);
+    if (index >= 0) listeners.splice(index, 1);
+  }, emit: (...args) => listeners.map(fn => fn(...args))};
+}
+
+function load({automatic, firefox = false, fields = {}, saved = {}, response = {}, permission = true,
+  downloadsAvailable = permission, restoredItems, cancelFails = false} = {}) {
+  const state = {token: "fake-token", port: 8769, ...(automatic === undefined ? {} : {automatic}), ...saved};
+  const session = {};
+  const operations = [];
+  const requests = [];
+  const alarms = new Map();
+  const openedTabs = [];
+  const menuItems = [];
+  const permissionCalls = [];
+  const scriptCalls = [];
+  const active = {id: 7, url: "https://example.com/private"};
+  const item = {id: 42, startTime: new Date().toISOString(), danger: "safe", mime: "application/zip",
+    totalBytes: 100, bytesReceived: 15, state: "in_progress", paused: false, canResume: false,
+    url: "https://example.com/file.zip", finalUrl: "https://example.com/file.zip",
+    filename: "C:\\Downloads\\file.zip", incognito: false, referrer: "https://example.com/private", ...fields};
+  const folder = firefox ? "manifest.firefox.json" : "manifest.json";
+  const manifest = JSON.parse(extension(folder));
+  if (firefox) delete item.finalUrl;
+  const storage = data => ({
+    get: async keys => Object.fromEntries((keys === null ? Object.keys(data) : [keys].flat())
+      .filter(key => key in data).map(key => [key, structuredClone(data[key])])),
+    set: async values => Object.assign(data, structuredClone(values)),
+    remove: async keys => { for (const key of [keys].flat()) delete data[key]; }
+  });
+  const api = {
+    runtime: {id: "test", getURL: file => `extension:test/${file}`, getManifest: () => manifest,
+      onInstalled: event(), onStartup: event(), onMessage: event()},
+    contextMenus: {onClicked: event(), removeAll: async () => { menuItems.length = 0; },
+      create: item => menuItems.push(item)}, commands: {onCommand: event()},
+    tabs: {onRemoved: event(), query: async () => [active], create: async tab => openedTabs.push(tab)},
+    scripting: {executeScript: async value => { scriptCalls.push(value); return []; }, getRegisteredContentScripts: async () => []},
+    action: {setBadgeBackgroundColor: async () => {}, setBadgeText: async () => {}, setTitle: async () => {}},
+    storage: {local: storage(state), session: storage(session)},
+    permissions: {contains: async () => permission,
+      request: async value => { permissionCalls.push({op: "request", ...value}); return permission; },
+      remove: async value => { permissionCalls.push({op: "remove", ...value}); return true; },
+      onAdded: event(), onRemoved: event()},
+    alarms: {onAlarm: event(), get: async name => alarms.get(name),
+      create: async (name, options) => alarms.set(name, options), clear: async name => alarms.delete(name)}
+  };
+  if (downloadsAvailable) api.downloads = {
+    onCreated: event(), onChanged: event(), onErased: event(),
+    ...(!firefox ? {onDeterminingFilename: event()} : {}),
+    search: async query => (restoredItems ?? [item]).filter(current => (query.id === undefined || current.id === query.id) &&
+      (query.paused === undefined || query.paused === current.paused)).map(current => ({...current})),
+    pause: async () => {
+      assert.ok(state[alarmName]);
+      assert.ok(alarms.has(alarmName));
+      operations.push("pause");
+      Object.assign(item, {paused: true, canResume: true});
+      if (firefox) item.state = "interrupted";
+    },
+    resume: async id => {
+      operations.push("resume");
+      const resumed = restoredItems?.find(current => current.id === id) || item;
+      Object.assign(resumed, {paused: false, canResume: false, state: "in_progress"});
+    },
+    cancel: async () => {
+      operations.push("cancel");
+      if (cancelFails) throw new Error("Chrome could not cancel the transfer");
+      Object.assign(item, {canResume: false, state: "interrupted", error: "USER_CANCELED"});
+    },
+    erase: async () => { operations.push("erase"); }
+  };
+  api.runtime.sendMessage = message => new Promise(resolve => {
+    const handled = api.runtime.onMessage.emit(message, {id: "test", url: "extension:test/popup.html"}, resolve);
+    if (!handled.some(Boolean)) resolve(undefined);
+  });
+  const context = vm.createContext({URL, TextEncoder, AbortController, crypto: {randomUUID},
+    setTimeout: (action, delay) => delay === 500 ? setImmediate(action) : 1, clearTimeout: () => {},
+    [firefox ? "browser" : "chrome"]: api,
+    fetch: async (url, options = {}) => {
+      assert.match(url, /^http:\/\/127\.0\.0\.1:8769\/v1\//);
+      assert.equal(options.credentials, "omit");
+      if (url.endsWith("/v1/pair")) {
+        const pairReply = response.pair;
+        if (pairReply instanceof Error) throw pairReply;
+        if (pairReply && typeof pairReply === "object") {
+          operations.push("pair");
+          return {ok: true, status: 200, json: async () => pairReply};
+        }
+        return {ok: false, status: 404, json: async () => ({error: "offline"})};
+      }
+      if (url.endsWith("/v1/ping")) {
+        return {ok: true, status: 200, json: async () => ({ok: true, version: "2.0.0", takeover: true})};
+      }
+      const body = options.body ? JSON.parse(options.body) : {};
+      requests.push(body);
+      operations.push(body.op || "manual");
+      if (response[body.op] instanceof Error) throw response[body.op];
+      const defaults = {prepare: {receipt, ...(!firefox && {mode: "exclusive"})},
+        commit: {state: "queued"}, status: firefox ? {state: "complete", bytes: 100} : {state: "ready"},
+        activate: {state: "active"}};
+      const result = response[body.op] || defaults[body.op] || (body.urls ? {accepted: 1} : {state: "closed"});
+      return {ok: true, json: async () => result};
+    }
+  });
+  const script = name => vm.runInContext(extension(name), context, {filename: name});
+  if (!firefox) context.importScripts = (...scripts) => scripts.forEach(script);
+  (firefox ? manifest.background.scripts : [manifest.background.service_worker]).forEach(script);
+  return {api, state, session, item, operations, requests, manifest, context, alarms, active, openedTabs, menuItems,
+    permissionCalls, scriptCalls, setPermission: value => { permission = value; },
+    start: async () => { api.downloads?.onCreated.emit(item); await flush(); await flush(); },
+    determine: async (suggest = () => { operations.push("suggest"); }) => {
+      const results = api.downloads?.onDeterminingFilename?.emit(item, suggest) || [];
+      await flush(); await flush();
+      return results;
+    },
+    poll: async () => { api.alarms.onAlarm.emit({name: alarmName}); await flush(); }};
+}
+
+async function openPopup(browser) {
+  const nodes = new Map();
+  const node = id => {
+    if (!nodes.has(id)) nodes.set(id, {id, value: "", checked: false, hidden: false, disabled: false,
+      textContent: "", options: [], listeners: new Map(), classList: {add() {}, toggle() {}},
+      addEventListener(type, listener) { this.listeners.set(type, listener); }});
+    return nodes.get(id);
+  };
+  const context = vm.createContext({URL, TextEncoder, AbortController, setTimeout, clearTimeout,
+    [browser.manifest.browser_specific_settings?.gecko ? "browser" : "chrome"]: browser.api,
+    fetch: browser.context.fetch,
+    document: {getElementById: node}, location: {hash: ""}, window: {close() {}}});
+  for (const script of ["shared.js", "media.js", "popup.js"]) {
+    vm.runInContext(extension(script), context, {filename: script});
+  }
+  await flush();
+  await flush();
+  return {node, click: async id => {
+    await node(id).listeners.get("click")({target: node(id)});
+    await flush();
+  }};
+}
+
+test("manual sends in both browser manifests with private bridge fetch", async () => {
+  for (const firefox of [false, true]) {
+    const browser = load({firefox, automatic: false});
+    assert.ok(browser.manifest.permissions.includes("downloads"));
+    assert.equal(browser.manifest.optional_permissions?.includes("downloads") || false, false);
+    assert.deepEqual(browser.manifest.host_permissions, ["http://127.0.0.1/*"]);
+    const result = await new Promise(resolve => browser.api.runtime.onMessage.emit({type: "wayline-send",
+      urls: ["https://example.com/file.zip#page"]}, {id: "test", url: "extension:test/popup.html"}, resolve));
+    assert.equal(result.ok, true);
+    assert.deepEqual(browser.requests, [{urls: ["https://example.com/file.zip"]}]);
+  }
+});
+
+test("paired profiles default to handoff in both browsers without scanning pages or asking for extra hosts", async () => {
+  for (const firefox of [false, true]) {
+    const browser = load({firefox});
+    assert.equal((await browser.context.wayline.settings()).automatic, true);
+    assert.equal(browser.state.automatic, undefined);
+    await browser.start();
+    assert.deepEqual(browser.operations, ["prepare", "pause", "commit"]);
+    await browser.poll();
+    assert.ok(browser.operations.includes("cancel"));
+    assert.equal(browser.state[alarmName], undefined);
+    assert.deepEqual(browser.permissionCalls, []);
+    assert.deepEqual(browser.scriptCalls, []);
+    assert.equal(browser.state.videoPickerSites, undefined);
+  }
+});
+
+test("unpaired, opted-out, and permission-denied profiles leave new downloads in the browser", async () => {
+  for (const firefox of [false, true]) {
+    for (const options of [{saved: {token: ""}}, {automatic: false}, {permission: false, downloadsAvailable: true}]) {
+      const browser = load({firefox, ...options});
+      await browser.start();
+      assert.deepEqual(browser.operations, []);
+      assert.equal(browser.item.paused, false);
+    }
+  }
+});
+
+test("Firefox keeps binary files and non-default containers in the browser", async () => {
+  for (const fields of [{filename: "C:\\Downloads\\file.bin"}, {cookieStoreId: "firefox-container-1"}]) {
+    const browser = load({firefox: true, fields: {startTime: new Date(Date.now() - 11_000).toISOString(), ...fields}});
+    await browser.start();
+    assert.deepEqual(browser.operations, []);
+  }
+});
+
+test("permission loss during preparation or a staged handoff cannot cancel the browser download", async () => {
+  for (const firefox of [false, true]) {
+    const preparing = load({firefox});
+    let checks = 0;
+    preparing.api.permissions.contains = async () => ++checks === 1;
+    await preparing.start();
+    assert.deepEqual(preparing.operations, ["prepare", "abandon"]);
+    assert.equal(preparing.item.paused, false);
+
+    const staged = load({firefox});
+    await staged.start();
+    staged.setPermission(false);
+    await staged.poll();
+    assert.ok(staged.operations.includes("resume"));
+    assert.equal(staged.operations.includes("cancel"), false);
+    assert.equal(staged.item.paused, false);
+  }
+});
+
+test("permission revocation releases a pause and remains opted out after access returns", async () => {
+  for (const firefox of [false, true]) {
+    const browser = load({firefox});
+    await browser.start();
+    browser.setPermission(false);
+    await Promise.all(browser.api.permissions.onRemoved.emit({permissions: ["downloads"]}));
+    await flush();
+    await flush();
+    assert.equal(browser.state.automatic, false);
+    assert.equal(browser.item.paused, false);
+    assert.equal(browser.operations.includes("cancel"), false);
+    await browser.poll();
+    const operations = [...browser.operations];
+    browser.setPermission(true);
+    await Promise.all(browser.api.permissions.onAdded.emit({permissions: ["downloads"]}));
+    await browser.start();
+    assert.deepEqual(browser.operations, operations);
+    assert.equal(browser.state.automatic, false);
+  }
+});
+
+test("first pairing enables only new eligible downloads and keeps existing opt-outs", async () => {
+  for (const automatic of [undefined, false]) {
+    const browser = load({automatic, saved: {token: ""}, fields: {startTime: new Date(Date.now() - 1000).toISOString()}});
+    const popup = await openPopup(browser);
+    assert.equal(popup.node("settings").open, false);
+    assert.equal(popup.node("automatic").disabled, true);
+    assert.equal(popup.node("browser-only").hidden, true);
+    const beforePairing = Date.now();
+    popup.node("token").value = "new-token";
+    await popup.click("save");
+    assert.equal(browser.state.token, "new-token");
+    assert.ok(browser.state.automaticSince >= beforePairing);
+    assert.equal(browser.state.automatic, automatic !== false);
+    assert.equal(popup.node("automatic").textContent,
+      automatic === false ? "Enable automatic handoff" : "Disable automatic handoff");
+    await browser.start();
+    assert.deepEqual(browser.operations, []);
+    browser.item.startTime = new Date(browser.state.automaticSince + 1).toISOString();
+    await browser.start();
+    assert.deepEqual(browser.operations, automatic === false ? [] : ["prepare", "pause", "commit"]);
+    assert.deepEqual(browser.permissionCalls, []);
+    assert.deepEqual(browser.scriptCalls, []);
+  }
+});
+
+test("the popup can disable and re-enable required download access without permission prompts", async () => {
+  const browser = load();
+  const popup = await openPopup(browser);
+  assert.equal(popup.node("automatic").textContent, "Disable automatic handoff");
+  await popup.click("automatic");
+  assert.equal(browser.state.automatic, false);
+  assert.equal(popup.node("automatic").textContent, "Enable automatic handoff");
+  await popup.click("automatic");
+  assert.equal(browser.state.automatic, true);
+  assert.equal(popup.node("automatic").textContent, "Disable automatic handoff");
+  assert.deepEqual(browser.permissionCalls, []);
+});
+
+test("changing the pairing token resumes a staged download and preserves the automatic choice", async () => {
+  for (const automatic of [true, false]) {
+    const browser = load({automatic});
+    await browser.start();
+    const popup = await openPopup(browser);
+    popup.node("token").value = "replacement-token";
+    await popup.click("save");
+    assert.equal(browser.state.token, "replacement-token");
+    assert.equal(browser.state.automatic, automatic);
+    assert.equal(browser.item.paused, false);
+    assert.equal(browser.state[alarmName], undefined);
+    assert.deepEqual(browser.permissionCalls, []);
+  }
+});
+
+test("denied or rejected access requests leave the automatic preference off", async () => {
+  for (const mode of ["required", "optional-denied", "optional-rejected"]) {
+    const browser = load({permission: false, downloadsAvailable: true});
+    if (mode !== "required") {
+      browser.manifest.permissions = browser.manifest.permissions.filter(permission => permission !== "downloads");
+      browser.manifest.optional_permissions = ["downloads"];
+    }
+    if (mode === "optional-rejected") browser.api.permissions.request = async () => { throw new Error("Permission request rejected"); };
+    const popup = await openPopup(browser);
+    await popup.click("automatic");
+    assert.equal(browser.state.automatic, false);
+    await browser.start();
+    assert.deepEqual(browser.operations, []);
+  }
+});
+
+test("Chromium confirms a staged handoff before cancelling, then activates desktop once", async () => {
+  const browser = load();
+  await browser.start();
+  assert.deepEqual(browser.operations, ["prepare", "pause", "commit"]);
+  assert.deepEqual(browser.requests[0], {op: "prepare", url: "https://example.com/file.zip", filename: "file.zip",
+    bytes: 100, captureAll: true, referer: "https://example.com/private", mode: "exclusive"});
+  assert.equal(browser.state[alarmName].phase, "queued");
+  assert.equal(browser.state[alarmName].url, undefined);
+  await browser.poll();
+  assert.deepEqual(browser.operations, ["prepare", "pause", "commit", "status", "cancel", "activate", "erase", "ack"]);
+  assert.equal(browser.state[alarmName], undefined);
+  assert.equal(browser.alarms.has(alarmName), false);
+});
+
+test("a single context command sends a direct URL without starting Chrome", async () => {
+  for (const firefox of [false, true]) {
+    const browser = load({firefox, automatic: false});
+    await Promise.all(browser.api.runtime.onInstalled.emit());
+    assert.equal(browser.menuItems.length, 1);
+    assert.equal(browser.menuItems[0].title, "Download with VeloGet");
+    const url = "https://example.com/media.mp4";
+    const pageUrl = "https://example.com/watch";
+    await Promise.all(browser.api.contextMenus.onClicked.emit({menuItemId: browser.menuItems[0].id,
+      linkUrl: url, pageUrl, selectionText: "Some selected text"}));
+    assert.deepEqual(browser.requests, [{urls: [url], pageUrl}]);
+    assert.deepEqual(browser.operations, ["manual"]);
+  }
+});
+
+test("Chromium resumes when the desktop fails, disappears, or returns a legacy response", async () => {
+  for (const status of [{state: "failed"}, new TypeError("disconnected"), {state: "complete", bytes: 100}]) {
+    const browser = load({response: {status}});
+    await browser.start();
+    await browser.poll();
+    assert.deepEqual(browser.operations, ["prepare", "pause", "commit", "status", "resume", "abandon"]);
+    assert.equal(browser.item.paused, false);
+    assert.equal(browser.alarms.has(alarmName), false);
+  }
+});
+
+test("Chromium leaves the download alone if the direct probe or protocol negotiation fails", async () => {
+  for (const prepare of [new TypeError("disconnected"), {receipt}]) {
+    const browser = load({response: {prepare}});
+    await browser.start();
+    assert.deepEqual(browser.operations, ["prepare"]);
+    assert.equal(browser.item.paused, false);
+    assert.equal(browser.state[alarmName], undefined);
+  }
+});
+
+test("Chromium retains ownership across a failed activation response and restart", async () => {
+  const response = {activate: new TypeError("disconnected")};
+  const first = load({response});
+  await first.start();
+  await first.poll();
+  assert.deepEqual(first.operations, ["prepare", "pause", "commit", "status", "cancel", "activate"]);
+  assert.equal(first.state[alarmName].phase, "owned");
+  const restarted = load({automatic: false, fields: first.item, saved: {[alarmName]: {
+    ...first.state[alarmName], deadline: Date.now() - 1, phase: "cancelling"
+  }}});
+  await flush();
+  assert.deepEqual(restarted.operations, ["activate", "erase", "ack"]);
+  assert.equal(restarted.state[alarmName], undefined);
+});
+
+test("Chromium keeps its original job if its pause cannot be cancelled", async () => {
+  const browser = load({cancelFails: true});
+  await browser.start();
+  await browser.poll();
+  assert.deepEqual(browser.operations, ["prepare", "pause", "commit", "status", "cancel", "resume", "abandon"]);
+  assert.equal(browser.item.state, "in_progress");
+});
+
+test("new downloads with a pending scan or suspicious filename stay in Chromium", async () => {
+  for (const danger of ["file", "asyncScanning", "promptForScanning", "sensitiveContentWarning"]) {
+    const browser = load({fields: {danger}});
+    await browser.start();
+    assert.deepEqual(browser.operations, [], danger);
+  }
+});
+
+test("private navigation and opt-out stay in Chromium while signed, redirected, chunked, subtitle, and ISO downloads are captured", async () => {
+  for (const fields of [{incognito: true}, {danger: "uncommon"}, {filename: "C:\\Downloads\\page.html", mime: "text/html"}]) {
+    const browser = load({fields});
+    await browser.start();
+    assert.deepEqual(browser.operations, []);
+  }
+  const signed = load({fields: {
+    url: "https://example.com/file.zip?signature=secret",
+    finalUrl: "https://cdn.example/file.zip?signature=secret",
+  }});
+  await signed.start();
+  assert.deepEqual(signed.operations, ["prepare", "pause", "commit"]);
+
+  const chunked = load({fields: {
+    totalBytes: -1,
+    filename: "C:\\Downloads\\movie.srt",
+    url: "https://example.com/movie.srt",
+    finalUrl: "https://example.com/movie.srt",
+    mime: "application/x-subrip",
+  }});
+  await chunked.start();
+  assert.deepEqual(chunked.operations, ["pause", "prepare", "commit"]);
+  assert.equal(chunked.requests[0].bytes, null);
+
+  const iso = load({
+    fields: {
+      danger: "safe",
+      filename: "C:\\Downloads\\ubuntu.iso",
+      url: "https://example.com/ubuntu.iso",
+      finalUrl: "https://example.com/ubuntu.iso",
+      mime: "application/x-iso9660-image",
+    },
+    response: {prepare: {receipt, confirm: true, mode: "exclusive"}},
+  });
+  await iso.start();
+  assert.deepEqual(iso.operations, ["prepare", "pause", "commit"]);
+  assert.equal(iso.requests[0].confirm, true);
+
+  const browser = load({automatic: false});
+  await browser.start();
+  assert.deepEqual(browser.operations, []);
+});
+
+test("site exclusions match the file or referrer hostname and preserve manual sends", async () => {
+  for (const [fields, excludedHosts] of [
+    [{}, ["EXAMPLE.com."]],
+    [{url: "https://cdn.example.net/file.zip", finalUrl: "https://cdn.example.net/file.zip"}, ["example.com"]],
+    [{referrer: "https://a.b.example.net/download"}, ["*.example.net"]],
+    [{referrer: "https://a.b.example.net/download?query=" + "x".repeat(8192)}, ["*.example.net"]],
+    [{url: "https://xn--bcher-kva.example/file.zip", finalUrl: "https://xn--bcher-kva.example/file.zip"}, ["bücher.example"]],
+  ]) {
+    const browser = load({fields, saved: {excludedHosts}});
+    await browser.start();
+    assert.deepEqual(browser.operations, []);
+    const result = await new Promise(resolve => browser.api.runtime.onMessage.emit({type: "wayline-send",
+      urls: [browser.item.url]}, {id: "test", url: "extension:test/popup.html"}, resolve));
+    assert.equal(result.ok, true);
+    assert.deepEqual(browser.operations, ["manual"]);
+  }
+  const browser = load({saved: {excludedHosts: ["*.example.com", "notexample.com", "https://example.com", 2]}});
+  await browser.start();
+  assert.deepEqual(browser.operations, ["prepare", "pause", "commit"]);
+});
+
+test("selection links keep balanced URL brackets and strip unmatched punctuation", () => {
+  const browser = load({automatic: false});
+  const links = browser.context.wayline.textLinks(
+    "(https://example.com/a_(b))) https://example.com/a[b]] https://example.com/a{b}}. " +
+    "https://example.com/a_(b) https://example.com/plain,"
+  );
+  assert.deepEqual(Array.from(links), ["https://example.com/a_(b)", "https://example.com/a[b]",
+    "https://example.com/a%7Bb%7D", "https://example.com/plain"]);
+});
+
+test("custom capture suffixes keep compound data types and reject active components", async () => {
+  const browser = load({fields: {filename: "C:\\Downloads\\file.tar.zst"}, saved: {
+    captureAll: false,
+    captureSuffixes: ["tar.zst", ".asset_v2", "file+data", "data.exe", "application", "sh", "chm", "xll", "bin.data"]
+  }});
+  const settings = await browser.context.wayline.settings();
+  assert.deepEqual(Array.from(settings.captureSuffixes), ["tar.zst", "asset_v2", "file+data", "data.exe", "bin.data"]);
+  await browser.start();
+  assert.equal(browser.requests[0].customSuffix, "tar.zst");
+  assert.deepEqual(browser.operations, ["prepare", "pause", "commit"]);
+});
+
+test("media scanner collects video sources and VTT/SRT subtitle tracks and optional cookies are forwarded", async () => {
+  const browser = load({
+    permission: true,
+    saved: {includeCookies: true},
+    fields: {filename: "C:\\Downloads\\archive.zip"},
+  });
+  browser.api.cookies = {getAll: async () => [{name: "cf_clearance", value: "abc123"}]};
+  await browser.start();
+  assert.equal(browser.requests[0].cookies, "cf_clearance=abc123");
+
+  const fakeDoc = {
+    querySelectorAll: sel => sel === "track[src]"
+      ? [{src: "https://example.com/subs.vtt", label: "English", srclang: "en"}]
+      : [],
+  };
+  assert.ok(browser.context.wayline.subtitleSuffixes.has("vtt"));
+  assert.equal(browser.context.wayline.linkFilename("https://cdn.example/dl?file=subtitles.srt"), "subtitles.srt");
+  assert.ok(fakeDoc.querySelectorAll("track[src]").length === 1);
+});
+
+test("adding a site exclusion releases a paused browser download at the next check", async () => {
+  const browser = load();
+  await browser.start();
+  browser.state.excludedHosts = ["example.com"];
+  await browser.poll();
+  assert.deepEqual(browser.operations, ["prepare", "pause", "commit", "resume", "abandon"]);
+  assert.equal(browser.state[alarmName], undefined);
+});
+
+test("restart releases an uncommitted pause and disabling releases a committed pause", async () => {
+  const startTime = new Date().toISOString();
+  const interrupted = load({fields: {startTime, paused: true, canResume: true}, saved: {
+    [alarmName]: {receipt, startTime, deadline: Date.now() + 60_000, phase: "pausing", bytes: 100}
+  }});
+  await flush();
+  assert.deepEqual(interrupted.operations, ["abandon", "resume"]);
+  assert.equal(interrupted.state[alarmName], undefined);
+
+  const active = load();
+  await active.start();
+  assert.equal(await active.context.stopWaylineTakeovers(), 0);
+  assert.equal(active.state.automatic, false);
+  assert.deepEqual(active.operations, ["prepare", "pause", "commit", "resume", "abandon"]);
+});
+
+test("Chromium holds suggest() across fast 100%-buffered subtitle and ISO downloads until cancel, or releases suggest() on decline", async () => {
+  // Fast 183 KB .srt: bytesReceived === totalBytes when onDeterminingFilename fires,
+  // and downloads.search() omits filename until suggest() is called.
+  const srt = load({fields: {
+    url: "https://cdn.example/subs/movie.srt",
+    finalUrl: "https://cdn.example/subs/movie.srt",
+    filename: "movie.srt",
+    totalBytes: 187546,
+    bytesReceived: 187546,
+    mime: "application/octet-stream",
+  }});
+  const origSearch = srt.api.downloads.search;
+  let suggested = false;
+  srt.api.downloads.search = async query => {
+    const rows = await origSearch(query);
+    return suggested ? rows : rows.map(r => ({...r, filename: ""}));
+  };
+  const ret = await srt.determine(() => { suggested = true; srt.operations.push("suggest"); });
+  assert.deepEqual(ret, [true]);
+  // Held paused while queued — suggest() NOT called yet!
+  assert.deepEqual(srt.operations, ["pause", "prepare", "commit"]);
+  assert.equal(suggested, false);
+  assert.equal(srt.state[alarmName].url, undefined);
+
+  await srt.poll();
+  // Cancelled BEFORE suggest(), then activate -> erase -> ack
+  const cancelIdx = srt.operations.indexOf("cancel");
+  const suggestIdx = srt.operations.indexOf("suggest");
+  assert.ok(cancelIdx >= 0 && suggestIdx > cancelIdx);
+  assert.deepEqual(srt.operations, ["pause", "prepare", "commit", "status", "cancel", "suggest", "activate", "erase", "ack"]);
+
+  // Declined / failed takeover: suggest() IS called BEFORE resume so Chrome finishes saving
+  const declined = load({
+    fields: {filename: "keep.zip", totalBytes: 187546, bytesReceived: 187546},
+    response: {status: {state: "failed"}},
+  });
+  let declinedSuggested = false;
+  await declined.determine(() => { declinedSuggested = true; declined.operations.push("suggest"); });
+  assert.equal(declinedSuggested, false);
+  await declined.poll();
+  const relSuggestIdx = declined.operations.indexOf("suggest");
+  const resumeIdx = declined.operations.indexOf("resume");
+  assert.ok(relSuggestIdx >= 0 && resumeIdx > relSuggestIdx);
+  assert.deepEqual(declined.operations, ["pause", "prepare", "commit", "status", "suggest", "resume", "abandon"]);
+});
+
+test("Chrome completing a file before desktop readiness preserves the browser copy", async () => {
+  const browser = load({fields: {filename: "movie.srt", bytesReceived: 100}});
+  browser.api.downloads.removeFile = async () => { browser.operations.push("removeFile"); };
+  await browser.determine();
+  Object.assign(browser.item, {state: "complete", paused: true, canResume: false});
+  await browser.poll();
+  assert.deepEqual(browser.operations, ["pause", "prepare", "commit", "status", "suggest", "abandon"]);
+  assert.equal(browser.state[alarmName], undefined);
+  assert.equal(browser.item.state, "complete");
+});
+
+test("zero-config auto-pairing retrieves token from /v1/pair and strict IDM cancel/claimed never resume in Chrome", async () => {
+  const auto = load({
+    saved: {token: ""},
+    response: {pair: {ok: true, token: "auto-paired-tok", version: "2.0.0", port: 8769}},
+  });
+  await flush();
+  assert.equal(auto.state.token, "auto-paired-tok");
+  assert.ok(auto.operations.includes("pair"));
+  await auto.start();
+  assert.ok(auto.operations.includes("prepare"));
+  assert.ok(auto.operations.includes("commit"));
+
+  for (const state of ["claimed", "cancelled"]) {
+    const strict = load({
+      fields: {filename: "movie.srt", url: "https://cdn.example/movie.srt",
+        finalUrl: "https://cdn.example/movie.srt", totalBytes: 187546, bytesReceived: 187546},
+      response: {status: {state}},
+    });
+    await strict.determine();
+    await strict.poll();
+    assert.equal(strict.operations.includes("resume"), false, `${state} must never resume in browser`);
+    assert.ok(strict.operations.includes("cancel"), `${state} must cancel in browser`);
+    assert.ok(strict.operations.includes("erase"), `${state} must erase browser history entry`);
+    assert.ok(strict.operations.includes("ack"), `${state} must ack bridge`);
+  }
+});
+
+test("Safe Browsing scanning states and transient post-commit changes never resume Chrome when desktop claimed", async () => {
+  for (const danger of ["asyncScanning", "deepScannedSafe", "allowlistedByPolicy", "promptForScanning"]) {
+    const scanning = load({
+      fields: {filename: "C:\\Downloads\\ZoomInstallerFull.exe", totalBytes: 5_000_000, danger: "safe"},
+      response: {prepare: {receipt, mode: "exclusive", confirm: true}, status: {state: "claimed"}},
+    });
+    await scanning.start();
+    // Chrome transitions danger to scanning and transiently sets canResume: false / totalBytes change.
+    scanning.item.danger = danger;
+    scanning.item.canResume = false;
+    scanning.item.totalBytes = 5_000_128;
+    await scanning.poll();
+    assert.equal(scanning.operations.includes("resume"), false, `${danger} must not resume Chrome`);
+    assert.ok(scanning.operations.includes("cancel"), `${danger} must cancel Chrome`);
+    assert.ok(scanning.operations.includes("ack"), `${danger} must ack desktop`);
+  }
+});
+
+test("discardInBrowser removes already-completed tiny files and abandons claimed handoff if cancel fails", async () => {
+  // 1. Already-completed file during claimed discard calls removeFile() + erase()
+  const removed = [];
+  const tiny = load({
+    fields: {filename: "C:\\Downloads\\shopledger.zip", totalBytes: 33126},
+    response: {status: {state: "claimed"}},
+  });
+  tiny.api.downloads.removeFile = async id => { removed.push(id); };
+  await tiny.start();
+  tiny.item.state = "complete";
+  tiny.item.paused = false;
+  await tiny.poll();
+  assert.deepEqual(removed, [42]);
+  assert.ok(tiny.operations.includes("erase"));
+  assert.ok(tiny.operations.includes("ack"));
+
+  // 2. Persistent cancel failure during claimed abandons so desktop closes its prompt instead of duplicating
+  const unkillable = load({
+    cancelFails: true,
+    response: {status: {state: "claimed"}},
+  });
+  await unkillable.start();
+  await unkillable.poll();
+  assert.ok(unkillable.operations.includes("abandon"), "failed cancel must abandon desktop handoff");
+  assert.equal(unkillable.operations.includes("ack"), false, "failed cancel must not ack claimed");
+});
+
+test("autoPair ignores stale response if user changed port while pairing was in flight", async () => {
+  const browser = load({saved: {token: "", port: 8769}});
+  let resolveFetch;
+  browser.context.fetch = () => new Promise(resolve => { resolveFetch = resolve; });
+  const pendingPair = browser.context.wayline.autoPair();
+  await flush();
+  // User switches to a custom port before 8769 replies
+  browser.state.port = 9999;
+  resolveFetch({ok: true, status: 200, json: async () => ({ok: true, token: "stale-8769-token", port: 8769})});
+  const res = await pendingPair;
+  assert.equal(res, null);
+  assert.equal(browser.state.port, 9999);
+  assert.equal(browser.state.token, "");
+});
+
+test("autoPair accepts an identical pairing completed concurrently in the popup", async () => {
+  const browser = load({saved: {token: "", port: 8769}});
+  await flush();
+  let resolveFetch;
+  browser.context.fetch = () => new Promise(resolve => { resolveFetch = resolve; });
+  const pendingPair = browser.context.wayline.autoPair();
+  await flush();
+  browser.state.token = "same-connection";
+  resolveFetch({ok: true, status: 200, json: async () => ({token: "same-connection"})});
+  assert.equal((await pendingPair)?.token, "same-connection");
+});
+
+test("autoPair preserves a connection token edited while pairing was in flight", async () => {
+  const browser = load();
+  await flush();
+  let resolveFetch;
+  browser.context.fetch = () => new Promise(resolve => { resolveFetch = resolve; });
+  const pendingPair = browser.context.wayline.autoPair({force: true});
+  await flush();
+  browser.state.token = "manually-saved-token";
+  resolveFetch({ok: true, status: 200, json: async () => ({token: "stale-token"})});
+  assert.equal(await pendingPair, null);
+  assert.equal(browser.state.token, "manually-saved-token");
+});

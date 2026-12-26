@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VeloGet</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header><img src="icon-48.png" width="28" height="28" alt=""><h1>VeloGet</h1><span id="handoff-pill" class="pill">Setup</span></header>
+  <main>
+    <div id="sync-banner" class="sync-banner">
+      <div class="sync-copy">
+        <strong id="sync-title">Connecting to VeloGet…</strong>
+        <span id="sync-note" class="hint">Automatic setup — no manual token needed.</span>
+      </div>
+      <button id="reconnect" type="button">Reconnect</button>
+    </div>
+    <div id="quick-send" class="card">
+      <label for="url">Link to send</label>
+      <input id="url" type="url" placeholder="https://example.com/file.iso" spellcheck="false">
+      <div class="actions"><button id="send-url" class="primary" type="button">Send link</button><button id="scan" type="button">Find files on this page</button></div>
+      <div class="actions">
+        <button id="players" type="button" title="Show download choices when eligible videos or subtitles play on this site" disabled>Enable video picker</button>
+        <button id="browser-only" type="button" hidden>Keep next link in browser</button>
+      </div>
+    </div>
+    <div id="automatic-settings" class="card" hidden>
+      <button id="automatic" type="button" disabled>Enable automatic handoff</button>
+      <label class="inline"><input id="capture-all" type="checkbox"> Capture all non-webpage downloads (ISOs, subtitles, archives, media, docs…)</label>
+      <label class="inline"><input id="confirm-automatic" type="checkbox"> Always ask in VeloGet before starting</label>
+      <label class="inline"><input id="include-cookies" type="checkbox"> Forward browser cookies for logged-in downloads (RAM-only)</label>
+    </div>
+    <section id="results" hidden aria-label="File links">
+      <h2 id="result-title">File links</h2>
+      <div class="filters">
+        <div><label for="filter-suffix">Extension</label><select id="filter-suffix"><option value="">All extensions</option></select></div>
+        <div><label for="filter-kind">Type</label><select id="filter-kind"><option value="">All files</option><option value="media">Media</option><option value="subtitle">Subtitles</option><option value="other">Other files</option></select></div>
+      </div>
+      <label id="repeated-filter" hidden><input id="filter-repeats" type="checkbox"> Show repeated links only</label>
+      <div class="selection"><label><input id="select-all" type="checkbox"> <span id="select-all-label">Select shown</span></label><span id="count" aria-live="polite"></span></div>
+      <div id="links"></div>
+      <button id="send-selected" class="primary wide" type="button" disabled>Send selected links</button>
+    </section>
+    <p id="status" role="status" aria-live="polite">Open VeloGet to receive links.</p>
+    <details id="settings"><summary>Advanced connection, extensions &amp; exclusions</summary>
+      <label for="token">Browser pairing token (auto-synced)</label>
+      <input id="token" type="password" autocomplete="off" spellcheck="false" maxlength="512">
+      <div class="connection">
+        <div><label for="port">Port</label><input id="port" type="number" min="1" max="65535" value="8769"></div>
+        <button id="save" type="button">Save settings</button>
+        <button id="test-connection" type="button">Test</button>
+      </div>
+      <p class="hint">Open the desktop Setup guide, then reopen this popup to pair. You can also paste the desktop token here.</p>
+      <div class="rules-group">
+        <label for="capture-suffixes">Custom file extensions (used when Capture all is off)</label>
+        <textarea id="capture-suffixes" rows="3" maxlength="6800" spellcheck="false" autocomplete="off" aria-describedby="suffix-help"></textarea>
+        <p id="suffix-help" class="hint">Separate extensions with spaces or commas (e.g. iso srt vtt zip mp4).</p>
+        <label for="excluded-hosts">Sites and links that stay in the browser</label>
+        <textarea id="excluded-hosts" rows="3" maxlength="25500" spellcheck="false" autocomplete="off" aria-describedby="excluded-help"></textarea>
+        <p id="excluded-help" class="hint">One rule per line. Enter a hostname, <code>*.example.com</code>, or an exact HTTP(S) URL.</p>
+        <div class="actions"><button id="save-exclusions" type="button">Save capture rules</button><button id="reset-suffixes" type="button">Restore default extensions</button></div>
+        <label for="preview-url">Preview a capture rule</label>
+        <input id="preview-url" type="url" placeholder="https://example.com/ubuntu.iso" spellcheck="false">
+        <div class="actions"><button id="preview-rule" type="button">Check link</button></div>
+        <p id="preview-result" class="hint" aria-live="polite"></p>
+      </div>
+    </details>
+    <details id="diagnostics-panel"><summary>Recent browser activity <button id="clear-diagnostics" type="button" class="link-btn">Clear</button></summary>
+      <div id="diagnostics-list" class="diagnostics-list"><p class="empty">No recent captures yet.</p></div>
+    </details>
+  </main>
+  <footer>VeloGet 2.0 · Direct HTTP(S), ISOs, subtitles &amp; media.</footer>
+  <script src="shared.js"></script>
+  <script src="media.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>
