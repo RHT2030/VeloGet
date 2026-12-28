@@ -1,0 +1,494 @@
+<!DOCTYPE html>
+<html lang="en" data-calibre="ObsidianVermilion">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VeloGet 2.0.1 — Precision Windows Download Manager</title>
+  <meta name="description" content="VeloGet 2.0.1: open-source precision Windows desktop download manager with 8-segment orbital dial, 60s oscilloscope, parallel HLS capture, and expired-link renewal." />
+  <meta property="og:title" content="VeloGet 2.0.1 — Chronograph Noir" />
+  <meta property="og:description" content="Open-source Windows download instrument built in Python and PySide6 with native acrylic glass, 8-segment work-stealing HTTP(S)/FTP transfers, parallel HLS capture, and expired-link renewal." />
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://rht2030.github.io/VeloGet/" />
+  <meta property="og:image" content="https://rht2030.github.io/VeloGet/assets/og-preview.png" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="VeloGet 2.0.1 — Precision Windows Download Manager" />
+  <meta name="twitter:description" content="8-segment adaptive HTTP(S)/FTP transfers, parallel HLS video assembly, and verified expired-link renewal for Windows 10/11." />
+  <meta name="twitter:image" content="https://rht2030.github.io/VeloGet/assets/og-preview.png" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='2' y='2' width='60' height='60' rx='16' fill='%2311141d'/%3E%3Cpath d='M32 11 A21 21 0 1 1 14 43' fill='none' stroke='%23FF5A36' stroke-width='5' stroke-linecap='round'/%3E%3Cpath d='M21 25 L32 39 L43 25' fill='none' stroke='%23f2f6f8' stroke-width='5' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cline x1='32' y1='20' x2='32' y2='35' stroke='%23FF5A36' stroke-width='5' stroke-linecap='round'/%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://api.fontshare.com" crossorigin>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://api.fontshare.com/v2/css?f[]=cabinet-grotesk@500,700,800&f[]=satoshi@400,500,700&display=swap">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <style>
+    :root {
+      --bg: #08090D;
+      --surface: #10131B;
+      --surface-2: #161A25;
+      --rule: rgba(255, 255, 255, 0.10);
+      --ink: #F4F6F8;
+      --muted: #98A2B3;
+      --accent: #FF5A36;
+      --on-accent: #FFFFFF;
+      --rim-glow: rgba(255, 90, 54, 0.22);
+      --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+      --font-display: "Cabinet Grotesk", "Segoe UI Variable Display", "Segoe UI", sans-serif;
+      --font-body: "Satoshi", "Segoe UI Variable Text", "Segoe UI", sans-serif;
+      --font-mono: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+    }
+    html[data-calibre="WarmBrass"]      { --accent: #E69D45; --on-accent: #181108; --rim-glow: rgba(230, 157, 69, 0.22); }
+    html[data-calibre="TitaniumIce"]    { --accent: #38BDF8; --on-accent: #071320; --rim-glow: rgba(56, 189, 248, 0.22); }
+    html[data-calibre="EmeraldCalibre"] { --accent: #10B981; --on-accent: #032219; --rim-glow: rgba(16, 185, 129, 0.22); }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    html { scroll-behavior: smooth; max-width: 100%; overflow-x: clip; }
+    body {
+      margin: 0; background: var(--bg); color: var(--ink);
+      font-family: var(--font-body); line-height: 1.6;
+      -webkit-font-smoothing: antialiased; max-width: 100%; overflow-x: clip;
+    }
+    * { min-width: 0; }
+    h1, h2, h3 { margin: 0; text-wrap: balance; font-family: var(--font-display); }
+    p { margin: 0; text-wrap: pretty; }
+    a { color: inherit; text-decoration: none; }
+    button { font: inherit; color: inherit; background: none; border: none; cursor: pointer; }
+    code { font-family: var(--font-mono); overflow-wrap: anywhere; }
+
+    /* Darkroom studio backdrop + subtle analog film grain */
+    .studio-bg {
+      position: fixed; inset: 0; z-index: -2; pointer-events: none;
+      background:
+        radial-gradient(ellipse 90% 65% at 50% 18%, var(--rim-glow), transparent 64%),
+        linear-gradient(180deg, rgba(8,9,13,0.45) 0%, rgba(8,9,13,0.88) 58%, #08090D 100%),
+        url('./assets/bg-horology-obsidian.webp') center top / cover no-repeat;
+      transition: background 320ms ease;
+    }
+    .grain {
+      position: fixed; inset: 0; z-index: -1; pointer-events: none; opacity: 0.035;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='1'/%3E%3C/svg%3E");
+    }
+
+    .wrap { max-width: 1240px; margin: 0 auto; padding: 0 32px; }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 10px;
+      min-height: 48px; padding: 13px 24px; border-radius: 10px; font-weight: 700;
+      text-align: center;
+      transition: transform 150ms var(--ease-out), background-color 180ms ease, border-color 180ms ease;
+    }
+    .btn:active { transform: scale(0.97); }
+    .btn-primary { background: var(--accent); color: var(--on-accent); }
+    .btn-ghost { border: 1px solid var(--rule); background: rgba(255,255,255,0.04); color: var(--ink); }
+
+    /* Nav */
+    .nav {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px 20px;
+      padding: 20px 0; border-bottom: 1px solid var(--rule); flex-wrap: wrap;
+    }
+    .brand { display: inline-flex; align-items: center; gap: 12px; font-family: var(--font-display); font-weight: 800; font-size: 1.25rem; letter-spacing: -0.02em; }
+    .nav-links { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 24px; color: var(--muted); font-size: 0.94rem; }
+    .nav-links a:hover { color: var(--ink); }
+
+    /* Hero */
+    .hero { padding: 60px 0 36px; text-align: center; }
+    .hero-meta {
+      font-family: var(--font-mono); font-size: 0.82rem; color: var(--accent);
+      margin-bottom: 18px; letter-spacing: 0.02em;
+    }
+    .hero h1 {
+      font-weight: 800; font-size: clamp(2.45rem, 5.9vw, 5.15rem);
+      line-height: 0.97; letter-spacing: -0.04em; max-width: 15ch; margin: 0 auto 22px;
+    }
+    .hero-sub {
+      color: var(--muted); font-size: clamp(1rem, 1.45vw, 1.2rem);
+      max-width: 58ch; margin: 0 auto 30px;
+    }
+    .hero-actions { display: flex; justify-content: center; flex-wrap: wrap; gap: 14px; margin-bottom: 30px; }
+
+    /* Calibre Switcher Bar */
+    .calibre-bar {
+      display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px;
+      padding: 6px; border-radius: 999px; max-width: 100%;
+      background: rgba(16, 19, 27, 0.88); border: 1px solid var(--rule);
+      backdrop-filter: blur(16px); margin-bottom: 34px;
+    }
+    .cal-btn {
+      display: inline-flex; align-items: center; gap: 8px; min-height: 36px;
+      padding: 7px 14px; border-radius: 999px; font-size: 0.84rem; font-weight: 500; color: var(--muted);
+      transition: background-color 180ms ease, color 180ms ease, transform 150ms var(--ease-out);
+    }
+    .cal-btn:active { transform: scale(0.97); }
+    .cal-btn i { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; }
+    .cal-btn.active { background: var(--surface-2); color: var(--ink); box-shadow: inset 0 0 0 1px rgba(255,255,255,0.14); }
+
+    /* Monumental Real Screenshot Frame with 3D Perspective + Synchronized Inspector Dock */
+    .stage-wrap {
+      perspective: 1600px; max-width: 1140px; margin: 0 auto 52px;
+    }
+    .app-frame {
+      position: relative; border-radius: 16px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      border-top-color: rgba(255, 255, 255, 0.28);
+      background: #0D1017;
+      box-shadow:
+        0 45px 110px -25px rgba(0, 0, 0, 0.88),
+        0 0 80px -30px var(--rim-glow);
+      transform-style: preserve-3d;
+      transition: transform 240ms var(--ease-out), box-shadow 260ms ease;
+    }
+    .app-frame img {
+      display: block; width: 100%; height: auto; border-radius: 15px;
+    }
+
+    /* Interactive UI Hotspot Pins on Desktop only */
+    .hotspot {
+      position: absolute; z-index: 5; width: 30px; height: 30px; border-radius: 50%;
+      background: var(--accent); color: var(--on-accent);
+      border: 2px solid #FFFFFF; box-shadow: 0 6px 20px rgba(0,0,0,0.55);
+      display: grid; place-items: center; font-family: var(--font-mono); font-size: 0.74rem; font-weight: 700;
+      transform: translate(-50%, -50%);
+      transition: transform 160ms var(--ease-out), background-color 180ms ease;
+    }
+    .hotspot:hover, .hotspot.active { transform: translate(-50%, -50%) scale(1.16); }
+
+    /* Docked Zero-Overlap Inspector Readout below the app screenshot */
+    .inspector-dock {
+      margin-top: 20px;
+      background: rgba(16, 19, 27, 0.92);
+      backdrop-filter: blur(18px);
+      border: 1px solid var(--rule);
+      border-radius: 16px;
+      padding: 18px 22px;
+      text-align: left;
+      box-shadow: 0 22px 48px -20px rgba(0, 0, 0, 0.75);
+    }
+    .dock-tabs {
+      display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px;
+    }
+    .dock-tab {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      min-height: 36px; padding: 7px 14px; border-radius: 9px;
+      background: rgba(255, 255, 255, 0.04); border: 1px solid var(--rule);
+      font-family: var(--font-mono); font-size: 0.77rem; font-weight: 500; color: var(--muted);
+      transition: background-color 160ms ease, color 160ms ease, border-color 160ms ease, transform 140ms var(--ease-out);
+    }
+    .dock-tab:active { transform: scale(0.97); }
+    .dock-tab.active {
+      background: var(--accent); color: var(--on-accent); border-color: transparent; font-weight: 700;
+    }
+    .dock-readout strong {
+      display: block; font-family: var(--font-display); font-size: 1.08rem; font-weight: 700;
+      margin-bottom: 4px; color: var(--ink);
+    }
+    .dock-readout span {
+      display: block; font-size: 0.92rem; color: var(--muted); line-height: 1.5;
+    }
+
+    /* Dual-Window Spatial Split */
+    .split-sec {
+      padding: 72px 0; border-top: 1px solid var(--rule);
+      display: grid; grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.08fr); gap: 52px; align-items: center;
+    }
+    .sec-h2 {
+      font-size: clamp(1.85rem, 3.5vw, 3.05rem); font-weight: 700; line-height: 1.05; letter-spacing: -0.03em; margin-bottom: 18px;
+    }
+    .sec-p { color: var(--muted); font-size: 1.02rem; margin-bottom: 22px; }
+    .spec-list { display: grid; gap: 14px; }
+    .spec-item {
+      padding: 16px 18px; border-radius: 12px; background: var(--surface); border: 1px solid var(--rule);
+    }
+    .spec-item strong { display: block; font-family: var(--font-display); font-size: 1.06rem; margin-bottom: 4px; }
+    .spec-item span { color: var(--muted); font-size: 0.93rem; display: block; }
+    .monitor-frame {
+      border-radius: 14px; border: 1px solid rgba(255,255,255,0.16);
+      box-shadow: 0 36px 80px -22px rgba(0,0,0,0.85); overflow: hidden;
+    }
+    .monitor-frame img { display: block; width: 100%; height: auto; }
+
+    /* Engineering Architecture 2-Column Editorial */
+    .arch-sec { padding: 72px 0; border-top: 1px solid var(--rule); }
+    .arch-grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr); gap: 24px; margin-top: 32px; }
+    .arch-card {
+      background: var(--surface); border: 1px solid var(--rule); border-radius: 14px; padding: 28px;
+    }
+    .arch-card h3 { font-size: 1.38rem; font-weight: 700; margin-bottom: 10px; }
+    .arch-card p { color: var(--muted); font-size: 0.96rem; }
+    .arch-cmd {
+      margin-top: 16px; padding: 12px 14px; border-radius: 9px; background: var(--bg);
+      border: 1px solid var(--rule); font-family: var(--font-mono); font-size: 0.8rem; color: var(--ink);
+      overflow-wrap: anywhere; word-break: break-word;
+    }
+
+    /* Install & Checksum */
+    .install-band {
+      margin: 20px 0 56px; padding: 32px; border-radius: 16px;
+      background: linear-gradient(135deg, rgba(22,26,37,0.92), rgba(14,17,24,0.96));
+      border: 1px solid rgba(255,255,255,0.14);
+      display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 24px 28px; align-items: center;
+    }
+    .sha-bar {
+      display: flex; flex-direction: column; align-items: flex-start; gap: 10px; margin-top: 14px;
+      font-family: var(--font-mono); font-size: 0.78rem; color: var(--muted);
+    }
+    .sha-code {
+      display: block; max-width: 100%; padding: 9px 12px; border-radius: 8px;
+      background: rgba(8, 9, 13, 0.72); border: 1px solid var(--rule);
+      font-family: var(--font-mono); font-size: 0.75rem; color: var(--ink);
+      word-break: break-all; line-height: 1.45;
+    }
+    .copy-btn {
+      min-height: 36px; padding: 7px 14px; border-radius: 8px; border: 1px solid var(--rule);
+      background: var(--bg); color: var(--ink); font-family: var(--font-mono); font-size: 0.76rem;
+    }
+
+    .footer {
+      padding: 28px 0 42px; border-top: 1px solid var(--rule);
+      display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 14px 20px;
+      color: var(--muted); font-size: 0.9rem;
+    }
+    .footer-links { display: flex; flex-wrap: wrap; gap: 12px 20px; }
+    .footer-links a:hover { color: var(--ink); }
+
+    @media (hover: hover) and (pointer: fine) {
+      .btn-primary:hover { transform: translateY(-1px); }
+    }
+    @media (max-width: 1023px) {
+      .hotspot { display: none; }
+    }
+    @media (max-width: 960px) {
+      .split-sec, .arch-grid { grid-template-columns: 1fr; padding: 50px 0; gap: 28px; }
+      .arch-sec { padding: 50px 0; }
+    }
+    @media (max-width: 860px) {
+      .install-band { grid-template-columns: 1fr; padding: 26px 22px; }
+    }
+    @media (max-width: 768px) {
+      .calibre-bar {
+        display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+        width: 100%; border-radius: 16px; gap: 6px; padding: 6px;
+      }
+      .cal-btn { justify-content: center; border-radius: 11px; padding: 9px 8px; font-size: 0.8rem; }
+    }
+    @media (max-width: 640px) {
+      .wrap { padding: 0 16px; }
+      .nav { padding: 14px 0; gap: 10px; }
+      .nav-links { width: 100%; gap: 8px 16px; font-size: 0.88rem; }
+      .hero { padding: 36px 0 24px; }
+      .hero-meta { font-size: 0.76rem; margin-bottom: 12px; }
+      .hero h1 { font-size: clamp(2.05rem, 8.6vw, 2.75rem); line-height: 1.02; margin-bottom: 16px; }
+      .hero-sub { font-size: 0.98rem; margin-bottom: 24px; }
+      .hero-actions { flex-direction: column; align-items: stretch; gap: 10px; margin-bottom: 22px; }
+      .hero-actions .btn { width: 100%; }
+      .stage-wrap { margin-bottom: 36px; }
+      .inspector-dock { padding: 14px 16px; border-radius: 14px; }
+      .dock-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+      .dock-tab { padding: 8px 6px; font-size: 0.72rem; text-align: center; }
+      .arch-card { padding: 20px; }
+      .install-band { padding: 22px 18px; }
+    }
+    @media (max-width: 540px) {
+      .install-band > .btn-primary { width: 100%; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { transition-duration: 0.01ms !important; }
+    }
+  </style>
+</head>
+<body>
+  <div class="studio-bg" aria-hidden="true"></div>
+  <div class="grain" aria-hidden="true"></div>
+
+  <div class="wrap">
+    <header class="nav">
+      <a href="#top" class="brand">
+        <svg width="30" height="30" viewBox="0 0 64 64" aria-hidden="true">
+          <rect x="2" y="2" width="60" height="60" rx="16" fill="#11141d" stroke="rgba(255,255,255,0.16)" stroke-width="2"/>
+          <path d="M32 11 A21 21 0 1 1 14 43" fill="none" stroke="var(--accent)" stroke-width="4.5" stroke-linecap="round"/>
+          <path d="M21 25 L32 39 L43 25" fill="none" stroke="#f2f6f8" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+          <line x1="32" y1="20" x2="32" y2="35" stroke="var(--accent)" stroke-width="4.5" stroke-linecap="round"/>
+        </svg>
+        <span>VeloGet</span>
+      </a>
+      <nav class="nav-links" aria-label="Main navigation">
+        <a href="#instrument">Instrument</a>
+        <a href="#architecture">Architecture</a>
+        <a href="#verify">Verify &amp; Install</a>
+        <a href="https://github.com/RHT2030/VeloGet" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </nav>
+    </header>
+
+    <main id="top">
+      <section class="hero">
+        <div class="hero-meta">VeloGet 2.0.1 · Windows 10/11 x64 · MIT License</div>
+        <h1>A precision download instrument for Windows.</h1>
+        <p class="hero-sub">
+          Built in Python and PySide6 with native Windows acrylic glass, 8-segment adaptive HTTP(S)/FTP transfers, parallel HLS video assembly, and verified expired-link renewal.
+        </p>
+
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="https://github.com/RHT2030/VeloGet/releases/download/v2.0.1/VeloGet-Setup-2.0.1-x64.msi">Download VeloGet 2.0.1 (.msi)</a>
+          <a class="btn btn-ghost" href="https://github.com/RHT2030/VeloGet" target="_blank" rel="noopener noreferrer">Browse Source on GitHub</a>
+        </div>
+
+        <div class="calibre-bar" role="group" aria-label="Switch real Calibre Edition screenshot">
+          <button type="button" class="cal-btn active" data-cal="ObsidianVermilion" data-img="./assets/vg-obsidian-vermilion.webp"><i style="background:#FF5A36"></i>Obsidian Vermilion</button>
+          <button type="button" class="cal-btn" data-cal="WarmBrass" data-img="./assets/vg-warm-brass.webp"><i style="background:#E69D45"></i>Warm Brass</button>
+          <button type="button" class="cal-btn" data-cal="TitaniumIce" data-img="./assets/vg-titanium-light.webp"><i style="background:#38BDF8"></i>Titanium Light</button>
+          <button type="button" class="cal-btn" data-cal="EmeraldCalibre" data-img="./assets/vg-emerald-dark.webp"><i style="background:#10B981"></i>Emerald Calibre</button>
+        </div>
+
+        <div class="stage-wrap" id="instrument">
+          <div class="app-frame" id="hero-frame">
+            <img id="hero-shot" src="./assets/vg-obsidian-vermilion.webp" alt="Real VeloGet 2.0.1 desktop window displaying the 360-degree 8-segment orbital dial, 60-second oscilloscope, and active download manifest" />
+
+            <button type="button" class="hotspot active" style="left: 16%; top: 30%;" data-pin="0" aria-label="Inspect 360-degree orbital dial">1</button>
+            <button type="button" class="hotspot" style="left: 16%; top: 79%;" data-pin="1" aria-label="Inspect 60-second oscilloscope and speed cap switch bank">2</button>
+            <button type="button" class="hotspot" style="left: 71%; top: 33%;" data-pin="2" aria-label="Inspect 8-bar segment equalizer">3</button>
+            <button type="button" class="hotspot" style="left: 88%; top: 90%;" data-pin="3" aria-label="Inspect Virus scan and localhost bridge switches">4</button>
+          </div>
+
+          <div class="inspector-dock" aria-live="polite">
+            <div class="dock-tabs" role="tablist" aria-label="Inspect interface zones">
+              <button type="button" class="dock-tab active" data-pin="0">01 · Orbital Dial</button>
+              <button type="button" class="dock-tab" data-pin="1">02 · 60s Oscilloscope</button>
+              <button type="button" class="dock-tab" data-pin="2">03 · 8-Bar Equalizer</button>
+              <button type="button" class="dock-tab" data-pin="3">04 · Bridge &amp; Defender</button>
+            </div>
+            <div class="dock-readout">
+              <strong id="pin-title">360° Orbital Byte-Range Dial</strong>
+              <span id="pin-desc">Displays all 8 worker byte-range segments around a rotating bezel sweep. Hover any arc inside VeloGet to inspect individual worker progress.</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="split-sec">
+        <div>
+          <h2 class="sec-h2">Detached monitor. Zero lost checkpoints.</h2>
+          <p class="sec-p">
+            Pop out any active transfer into its own compact Chronograph IV window while the main manifest stays minimized. When signed cloud links expire mid-download, VeloGet verifies your ETag and prefix SHA-256 bytes before resuming from the exact checkpoint.
+          </p>
+          <div class="spec-list">
+            <div class="spec-item">
+              <strong>Refresh Download Address</strong>
+              <span>Renew expired HTTP 403/410 tokens while keeping verified partial chunks intact in preallocated <code>data.bin</code> storage.</span>
+            </div>
+            <div class="spec-item">
+              <strong>Parallel HLS &amp; Subtitles</strong>
+              <span>Select <code>.m3u8</code> master playlist resolutions and page <code>&lt;track&gt;</code> subtitles directly inside Add Download or via browser integration.</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="monitor-frame">
+          <img src="./assets/vg-transfer-window.webp" alt="Real VeloGet 2.0.1 detached Download Monitor dialog showing active progress, speed sparkline, and time remaining" />
+        </div>
+      </section>
+
+      <section id="architecture" class="arch-sec">
+        <h2 class="sec-h2">Engineered for control and local privacy.</h2>
+        <div class="arch-grid">
+          <article class="arch-card">
+            <h3>Zero-Copy Staging &amp; Dynamic Work-Stealing</h3>
+            <p>
+              Preallocates <code>data.bin</code> on local drives so 8 HTTP(S) workers write straight to final offsets without temporary part concatenation. Slow tail ranges are dynamically split across idle workers, and passive FTP transfers resume cleanly via <code>REST</code>.
+            </p>
+            <div class="arch-cmd">SHA-256 partial checkpoints · RFC-1928 SOCKS5 / SOCKS5h · CIDR bypass</div>
+          </article>
+
+          <article class="arch-card">
+            <h3>Token-Authenticated Browser Bridge</h3>
+            <p>
+              Includes unpacked Chromium and Firefox extensions pairing over <code>127.0.0.1:8769</code> with five-minute setup pairing windows and Windows Credential Manager (<code>Advapi32</code>) storage—zero plaintext passwords on disk.
+            </p>
+            <div class="arch-cmd">148 Python unit tests · 8 Node browser extension tests</div>
+          </article>
+        </div>
+      </section>
+
+      <section id="verify" class="install-band">
+        <div>
+          <h3 style="font-size:1.45rem; font-weight:700;">VeloGet-Setup-2.0.1-x64.msi</h3>
+          <p style="color:var(--muted); margin-top:4px;">39.6 MB per-user installer to <code>%LOCALAPPDATA%\Programs\VeloGet</code> (no UAC elevation). Unsigned open-source release—verify SHA-256 below.</p>
+          <div class="sha-bar">
+            <code class="sha-code">ebddb7aae103be983c5ab05a5c98c66b5fdff779abe0be034266c5e7c46e204b</code>
+            <button type="button" class="copy-btn" data-copy="ebddb7aae103be983c5ab05a5c98c66b5fdff779abe0be034266c5e7c46e204b">Copy SHA-256</button>
+          </div>
+        </div>
+        <a class="btn btn-primary" href="https://github.com/RHT2030/VeloGet/releases/download/v2.0.1/VeloGet-Setup-2.0.1-x64.msi">Download 39.6 MB MSI</a>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <span>VeloGet 2.0.1 · Created by RHT2030 · MIT License</span>
+      <div class="footer-links">
+        <a href="https://github.com/RHT2030/VeloGet/releases/tag/v2.0.1" target="_blank" rel="noopener noreferrer">Release v2.0.1</a>
+        <a href="https://github.com/RHT2030/VeloGet" target="_blank" rel="noopener noreferrer">GitHub Repository</a>
+      </div>
+    </footer>
+  </div>
+
+  <script>
+    (function () {
+      const root = document.documentElement;
+      const heroShot = document.getElementById('hero-shot');
+      document.querySelectorAll('.cal-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          document.querySelectorAll('.cal-btn').forEach(b => b.classList.remove('active'));
+          btn.classList.add('active');
+          root.setAttribute('data-calibre', btn.dataset.cal);
+          heroShot.src = btn.dataset.img;
+        });
+      });
+
+      const pins = [
+        { title: '360° Orbital Byte-Range Dial', desc: 'Displays all 8 worker byte-range segments around a rotating bezel sweep. Hover any arc inside VeloGet to inspect individual worker progress.' },
+        { title: '60s Oscilloscope & Speed Bank', desc: 'Live throughput waveform paired with 1-click speed caps (Unlimited, 25M, 10M, 2M, Hold).' },
+        { title: '8-Bar Segment Equalizer', desc: 'Every active download row visualizes all 8 parallel HTTP byte-range segments inline in real time.' },
+        { title: 'Defender Scan & Localhost Bridge', desc: 'Toggle pre-publish antivirus scanning and the token-authenticated 127.0.0.1:8769 browser extension bridge.' }
+      ];
+
+      function selectPin(index) {
+        const idx = Number(index);
+        document.querySelectorAll('[data-pin]').forEach(el => {
+          el.classList.toggle('active', Number(el.dataset.pin) === idx);
+        });
+        const p = pins[idx];
+        if (p) {
+          document.getElementById('pin-title').textContent = p.title;
+          document.getElementById('pin-desc').textContent = p.desc;
+        }
+      }
+
+      document.querySelectorAll('[data-pin]').forEach(el => {
+        el.addEventListener('click', () => selectPin(el.dataset.pin));
+      });
+
+      const frame = document.getElementById('hero-frame');
+      if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches && window.matchMedia('(hover: hover)').matches) {
+        let raf = null;
+        frame.addEventListener('pointermove', (e) => {
+          const r = frame.getBoundingClientRect();
+          const rx = ((e.clientY - r.top) / r.height - 0.5) * -4;
+          const ry = ((e.clientX - r.left) / r.width - 0.5) * 4;
+          if (raf) cancelAnimationFrame(raf);
+          raf = requestAnimationFrame(() => {
+            frame.style.transform = `rotateX(${rx.toFixed(2)}deg) rotateY(${ry.toFixed(2)}deg)`;
+          });
+        });
+        frame.addEventListener('pointerleave', () => {
+          frame.style.transform = 'rotateX(0deg) rotateY(0deg)';
+        });
+      }
+
+      document.querySelectorAll('[data-copy]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          navigator.clipboard?.writeText(btn.dataset.copy).catch(() => {});
+          const prev = btn.textContent;
+          btn.textContent = 'Copied';
+          setTimeout(() => { btn.textContent = prev; }, 1800);
+        });
+      });
+    })();
+  </script>
+</body>
+</html>
