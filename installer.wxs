@@ -1,5 +1,5 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui" xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
-  <Package Name="VeloGet" Manufacturer="VeloGet Contributors" Version="2.0.1"
+  <Package Name="VeloGet" Manufacturer="VeloGet Contributors" Version="2.0.2"
            Language="1033" Scope="perUser" UpgradeCode="C0C53286-9B66-42E8-A4AA-985469605C99">
     <SummaryInformation Description="VeloGet — Open-Source Windows Download Manager"
                         Manufacturer="VeloGet Contributors"/>

@@ -9,6 +9,7 @@ import re
 import secrets
 import threading
 import time
+from http.client import HTTPException
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable
@@ -129,6 +130,15 @@ def _origin(url: str) -> tuple[str, str, int]:
     )
 
 
+def _drive_transfer(url: str) -> bool:
+    """Recognize Drive download endpoints without treating a viewer page as a file."""
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    if host in {"drive.google.com", "docs.google.com", "drive.usercontent.google.com"}:
+        return parts.path.rstrip("/") in {"/uc", "/download"}
+    return host.endswith(".googleusercontent.com") and parts.path.startswith("/docs/securesc/")
+
+
 class _SafeRedirects(HTTPRedirectHandler):
     max_repeats = 4
     max_redirections = 10
@@ -203,7 +213,7 @@ def verify_direct_download(url, expected, proxy="", proxy_bypass="",
             return expected in (None, 0)
         if status not in {400, 403, 405, 406, 416, 500, 501}:
             return False
-    except (OSError, ValueError):
+    except (OSError, ValueError, HTTPException):
         return False
 
     # Fallback single GET only when Range: bytes=0-0 was rejected by the server/WAF.
@@ -214,7 +224,7 @@ def verify_direct_download(url, expected, proxy="", proxy_bypass="",
     except HTTPError as error:
         error.close()
         return False
-    except (OSError, ValueError):
+    except (OSError, ValueError, HTTPException):
         return False
 
 
@@ -485,7 +495,8 @@ class BrowserBridge:
                 expected = raw_expected
             else:
                 raise ValueError("Invalid download size.")
-            confirm = confirm or _requires_confirm(filename, data.get("customSuffix"))
+            drive = _drive_transfer(url)
+            confirm = confirm or drive or _requires_confirm(filename, data.get("customSuffix"))
             raw_referer = data.get("referer")
             referer = ""
             if isinstance(raw_referer, str) and raw_referer.strip():
@@ -496,8 +507,9 @@ class BrowserBridge:
             user_agent = _clean_ascii_header(data.get("userAgent"), 512)
             cookies = _clean_ascii_header(data.get("cookies"), 16_384)
 
-            if exclusive:
-                if self._verify_takeover is None or self._on_activate is None or self._on_abandon is None:
+            if exclusive or drive:
+                if self._verify_takeover is None or (exclusive and (
+                        self._on_activate is None or self._on_abandon is None)):
                     return 503, {"error": "Exclusive handoff is unavailable."}
                 if not self._probe_slots.acquire(blocking=False):
                     return 503, {"error": "Exclusive handoff is busy."}
@@ -691,7 +703,7 @@ class BrowserBridge:
                             {
                                 "ok": True,
                                 "token": owner._token,
-                                "version": "2.0.1",
+                                "version": "2.0.2",
                                 "port": owner.port,
                                 "takeover": owner._on_takeover is not None,
                             },
@@ -715,7 +727,7 @@ class BrowserBridge:
                                 self.rfile.read(int(lengths[0]))
                             except OSError:
                                 pass
-                        self._reply(200, {"ok": True, "version": "2.0.1", "takeover": owner._on_takeover is not None}, cors=True)
+                        self._reply(200, {"ok": True, "version": "2.0.2", "takeover": owner._on_takeover is not None}, cors=True)
                         return
                     if self.path == "/v1/status":
                         lengths = self.headers.get_all("Content-Length", [])

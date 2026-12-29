@@ -549,8 +549,6 @@ class AddDialog(QDialog):
         if not urls:
             self._error('Enter at least one download link.', self.urls)
             return
-        urls = list(dict.fromkeys(urls))
-
         try:
             folder = '' if self.use_category_folder.isChecked() else _folder_value(self.folder)
         except ValueError as error:
@@ -597,7 +595,7 @@ class BrowserDownloadDialog(QDialog):
 
     def __init__(self, settings, url: str, *, filename: str = '', expected_bytes: int | None = None,
                  page_url: str = '', queues: list[str] | None = None, default_queue: str = 'Browser',
-                 is_takeover: bool = False, tones_fn=None, parent=None):
+                 is_takeover: bool = False, tones_fn=None, duplicate_check=None, parent=None):
         super().__init__(parent)
         self.settings = settings
         self.url = url
@@ -612,6 +610,9 @@ class BrowserDownloadDialog(QDialog):
         self.chosen_queue = default_queue or 'Main'
         self.chosen_due = None
         self.disable_prompt = False
+        self.allow_duplicates = False
+        self._duplicate_check = duplicate_check
+        self._duplicate = None
         self._probe_stop = Event()
         self._probe_queue: SimpleQueue = SimpleQueue()
         self._probe_timer = QTimer(self)
@@ -654,6 +655,13 @@ class BrowserDownloadDialog(QDialog):
         titles.addWidget(self.meta_label)
         head.addLayout(titles, 1)
         body.addLayout(head)
+
+        self.duplicate_label = _label('', 'banner', wrap=True)
+        self.duplicate_label.hide()
+        body.addWidget(self.duplicate_label)
+        self.copy_check = QCheckBox('Download another copy and keep the original')
+        self.copy_check.hide()
+        body.addWidget(self.copy_check)
 
         form = _form()
         self.url_field = QLineEdit(url)
@@ -753,7 +761,51 @@ class BrowserDownloadDialog(QDialog):
         actions.addWidget(self.start_btn)
         body.addLayout(actions)
         self.start_btn.setFocus()
+        self._check_duplicate()
+        self.copy_check.toggled.connect(self._update_actions)
+        self._check_timer = QTimer(self)
+        self._check_timer.setSingleShot(True)
+        self._check_timer.setInterval(220)
+        self._check_timer.timeout.connect(self._check_duplicate)
+        for field in (self.name_field, self.folder_field):
+            field.textChanged.connect(lambda _: self._check_timer.start())
         self._start_background_probe()
+
+    def _update_actions(self):
+        ready = self._duplicate is None or self.copy_check.isChecked()
+        self.start_btn.setEnabled(ready)
+        self.later_btn.setEnabled(ready)
+        self.start_btn.setText('Download Copy' if self._duplicate else 'Start Download')
+        self.cancel_btn.setText('Skip' if self._duplicate else 'Cancel')
+
+    def _check_duplicate(self):
+        if self._duplicate_check is None:
+            return True
+        try:
+            matches = self._duplicate_check(
+                [self.url], name=filename_for(self.url, self.name_field.text().strip()),
+                folder=self.folder_field.text().strip(), category=self.category_combo.currentData() or '',
+            )
+        except (ValueError, OSError) as exc:
+            self.status.setText(str(exc))
+            self.status.show()
+            return False
+        match = matches[0] if matches else None
+        if match != self._duplicate:
+            previous = self._duplicate
+            self._duplicate = match
+            if not (previous and match and previous.job_id and previous.job_id == match.job_id
+                    and previous.target == match.target):
+                self.copy_check.setChecked(False)
+            self.copy_check.setVisible(bool(match))
+            self.duplicate_label.setVisible(bool(match))
+            if match:
+                reason = ('A file with this name already exists' if match.reason == 'disk'
+                          else f'Already in VeloGet ({match.status.lower()})')
+                self.duplicate_label.setText(f'{reason}\n{match.target}')
+                self.cancel_btn.setFocus()
+            self._update_actions()
+        return not match or self.copy_check.isChecked()
 
     def _update_disk_space(self):
         text, ok = _free_space_info(self.folder_field.text(), self._expected_bytes)
@@ -764,7 +816,9 @@ class BrowserDownloadDialog(QDialog):
         self.disk_space_label.setVisible(bool(text))
 
     def _start_background_probe(self):
-        if self._expected_bytes is not None:
+        # A browser takeover already passed its file check. Never reissue a
+        # one-use link without the browser's session just to display its size.
+        if self._expected_bytes is not None or self.is_takeover:
             return
         try:
             parts = urlsplit(self.url)
@@ -833,6 +887,9 @@ class BrowserDownloadDialog(QDialog):
                 self.status.show()
                 self.scheduled.setFocus()
                 return
+        if not self._check_duplicate():
+            return
+        self.allow_duplicates = self._duplicate is not None and self.copy_check.isChecked()
         self.action = chosen_action
         self.chosen_name = clean_name
         self.chosen_folder = folder

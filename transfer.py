@@ -1998,7 +1998,7 @@ def run_download(url: str, target: str | Path, options: DownloadOptions,
                     _retry_delay(attempt, stop, error=error)
             try:
                 if (options.expected_bytes is not None and info.content_encoding == "identity"
-                        and (options.direct_source or info.total is not None)
+                        and info.total is not None
                         and info.total != options.expected_bytes):
                     raise ValueError("The server file size differs from the browser download.")
                 can_range = (

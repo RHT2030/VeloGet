@@ -4,9 +4,17 @@
 
 ## Install on Windows
 
-Run `VeloGet-Setup-2.0.1-x64.msi`. It installs VeloGet for the current user, creates Start Menu and desktop shortcuts, and includes the Chromium and Firefox extensions. The default installation folder is `%LOCALAPPDATA%\Programs\VeloGet`. The installer is unsigned.
+Run [VeloGet-Setup-2.0.2-x64.msi](https://github.com/RHT2030/VeloGet/releases/download/v2.0.2/VeloGet-Setup-2.0.2-x64.msi). It installs VeloGet for the current user, creates Start Menu and desktop shortcuts, and includes the Chromium and Firefox extensions. The default installation folder is `%LOCALAPPDATA%\Programs\VeloGet`. The installer is unsigned.
 
 By default, VeloGet starts in the system tray at Windows sign-in, watches for copied download links, and shows a completion window with the filename, size and save location. Open **Settings → Integration** to change startup or link detection. Open **Settings → Transfers** to change completion notifications.
+
+### Changes in 2.0.2
+
+- VeloGet now checks the queue, completed history and destination before adding downloads. Skip duplicates or deliberately save another copy. Matching Drive file IDs are recognized across different links. Other sites keep meaningful query parameters.
+- Eligible Google Drive downloads prompt even if automatic start is enabled. If the desktop app cannot verify a supported Drive transfer, the extension offers to continue in the browser or cancel. Private browsing, exclusions and browser safety checks still apply.
+- Chromium pauses eligible files earlier and retries missing download details. A completed browser file is kept if it wins the race. Browser transfers retain protection against login pages after restart and check the final file size when the server streams without a length.
+
+**Upgrading from 2.0.1** — Quit VeloGet from the system tray, run the MSI, reopen VeloGet and reload the installed extension at `chrome://extensions` or `edge://extensions`. In Firefox, reload the temporary add-on. Check that the extension shows 2.0.2 and automatic handoff is enabled.
 
 ### Changes in 2.0.1
 

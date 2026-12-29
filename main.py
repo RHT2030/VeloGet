@@ -37,7 +37,7 @@ from instance import LaunchServer, forward_launch
 from manager import (
     AWAITING_BROWSER,
     ACTIVE, ARCHIVES, DOCUMENTS, IMAGES, MEDIA, PROGRAMS, RESUMABLE, SUBTITLES,
-    Manager, QueueInUse, data_directory,
+    DuplicateDownload, Manager, QueueInUse, data_directory, is_drive_download,
     due_label, format_bytes, is_expired_link_error, is_hls, validate_url,
 )
 from orbit import duration
@@ -52,7 +52,7 @@ from windows_glass import DialogMaterial, configure_system_glass, prepare_system
 
 
 TITLE = 'VeloGet'
-VERSION = '2.0.1'
+VERSION = '2.0.2'
 HERE = Path(__file__).resolve().parent
 ICON = HERE / 'assets' / 'veloget.ico'
 COLUMNS = ('File', 'Status', 'Progress', 'Speed', 'Size', 'Queue', 'Time left', 'Category', 'Date added')
@@ -1292,6 +1292,45 @@ class MainWindow(QMainWindow):
         header.setSortIndicator(column, Qt.SortOrder.DescendingOrder if self.sort_reverse else Qt.SortOrder.AscendingOrder)
         self.refresh()
 
+    def _add_with_review(self, urls, **options):
+        """Review repeats together, leaving the original files and jobs intact."""
+        urls = list(urls)
+        try:
+            return self.manager.add(urls, **options)
+        except DuplicateDownload as exc:
+            matches = exc.duplicates
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle('Duplicate download — VeloGet')
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.setText('This download already exists.' if len(urls) == 1 else
+                    f'{len(matches)} of {len(urls)} links appear to be duplicates.')
+        def description(match):
+            reason = {'disk': 'File already exists', 'batch': 'Repeated link'}.get(
+                match.reason, match.status or 'Already in the queue')
+            return f'{reason} — {match.target}'
+        details = [description(match) for match in matches]
+        box.setInformativeText('\n'.join(details[:3]) + '\n\nExisting files will be kept.')
+        if len(details) > 3:
+            box.setDetailedText('\n'.join(details))
+        skip = box.addButton('Skip' if len(urls) == 1 else 'Skip duplicates', QMessageBox.ButtonRole.AcceptRole)
+        copy = box.addButton('Download another copy' if len(urls) == 1 else 'Include copies',
+                             QMessageBox.ButtonRole.ActionRole)
+        if len(urls) > 1:
+            box.addButton(QMessageBox.StandardButton.Cancel)
+        else:
+            box.setEscapeButton(skip)
+        box.setDefaultButton(skip)
+        box.exec()
+        if box.clickedButton() is copy:
+            return self.manager.add(urls, allow_duplicates=True, **options)
+        if box.clickedButton() is skip:
+            repeated = {match.index for match in matches}
+            remaining = [url for i, url in enumerate(urls) if i not in repeated]
+            if remaining:
+                return self.manager.add(remaining, **options)
+        return []
+
     def add_downloads(self, _checked=False, *, urls=None):
         if urls is None and self.manager.settings.clipboard:
             clip = self._clipboard_candidate()
@@ -1309,7 +1348,9 @@ class MainWindow(QMainWindow):
                     if site not in self.manager.settings.login_origins:
                         self.manager.settings.login_origins.append(site)
                         self.manager.changed()
-                jobs = self.manager.add(links, **payload)
+                jobs = self._add_with_review(links, **payload)
+                if not jobs:
+                    return
                 if payload.get('folder') and payload.get('category'):
                     self.manager.remember_category_folder(payload['category'], payload['folder'])
             except (OSError, ValueError) as exc:
@@ -1397,7 +1438,9 @@ class MainWindow(QMainWindow):
                       queues=self.queue_names(), queue_files=self._queue_grabber_files).exec()
 
     def _queue_grabber_files(self, urls, folder, queue, hold):
-        jobs = self.manager.add(urls, folder=folder, queue=queue, hold=hold)
+        jobs = self._add_with_review(urls, folder=folder, queue=queue, hold=hold)
+        if not jobs:
+            return
         self.notify(f'Added {len(jobs)} site download' + ('' if len(jobs) == 1 else 's') + '.')
         self.refresh()
 
@@ -1664,9 +1707,17 @@ class MainWindow(QMainWindow):
             self.error('Could not import queue', str(exc))
             return
         if Path(name).suffix.lower() == '.wlq':
-            imported = self.manager.import_entries(entries)
+            try:
+                imported = self.manager.import_entries(entries)
+            except (OSError, ValueError) as exc:
+                self.error('Could not import queue', str(exc))
+                return
             added = len(imported)
-            self.notify(f'Imported {added} queue entr' + ('y.' if added == 1 else 'ies.'))
+            skipped = len(entries) - added
+            message = f'Imported {added} queue entr' + ('y.' if added == 1 else 'ies.')
+            if skipped:
+                message += f' Skipped {skipped} duplicate or unavailable entries.'
+            self.notify(message)
             self.refresh()
         else:
             self.add_downloads(urls=[entry.url for entry in entries])
@@ -1891,6 +1942,10 @@ class MainWindow(QMainWindow):
             rule = self.manager.settings.queue_schedules.get(chosen_queue)
             if not later and (self.manager.settings.queue_paused or self.manager.queue_held(chosen_queue)
                               or (rule and not rule.is_open(datetime.now().astimezone())) or is_hls(url)):
+                if self.manager.check_duplicates([url], name=filename, folder=folder, category=category):
+                    self._confirm_browser_file(receipt, url, filename, expected, exclusive=exclusive,
+                                               request_headers=request_headers)
+                    return
                 raise ValueError('This transfer stays in the browser.')
             if exclusive:
                 self.manager.stage_browser_handoff(
@@ -1906,8 +1961,8 @@ class MainWindow(QMainWindow):
             job, = self.manager.add(
                 [url], folder=folder, name=filename, category=category,
                 queue=chosen_queue, hold=(later and due is None), due=(due if later else None),
-                expected_bytes=None if later else expected,
-                request_headers=request_headers,
+                expected_bytes=expected,
+                request_headers=request_headers, browser_source=True,
             )
             if folder and category:
                 self.manager.remember_category_folder(category, folder)
@@ -1917,6 +1972,10 @@ class MainWindow(QMainWindow):
             else:
                 self.takeover_jobs[receipt] = job
                 self._start_and_present_jobs([job], open_monitor=True)
+        except DuplicateDownload:
+            # Even in auto-start mode a repeat always needs an explicit choice.
+            self._confirm_browser_file(receipt, url, filename, expected, exclusive=exclusive,
+                                       request_headers=request_headers)
         except (OSError, ValueError):
             self.bridge.finish_takeover(receipt, None)
 
@@ -1928,6 +1987,7 @@ class MainWindow(QMainWindow):
         prompt = BrowserDownloadDialog(
             self.manager.settings, url, filename=filename, expected_bytes=expected,
             queues=self.queue_names(), default_queue='Browser', is_takeover=True,
+            duplicate_check=self.manager.check_duplicates,
             tones_fn=lambda: self.surface.tones, parent=None,
         )
         self.takeover_prompts[receipt] = prompt
@@ -1960,7 +2020,8 @@ class MainWindow(QMainWindow):
                             queue=chosen_queue,
                             hold=(later and prompt.chosen_due is None),
                             due=(prompt.chosen_due if later else None),
-                            expected_bytes=None if later else expected,
+                            expected_bytes=expected, browser_source=True,
+                            allow_duplicates=prompt.allow_duplicates,
                             request_headers=request_headers,
                         )
                         if prompt.chosen_folder and prompt.chosen_category:
@@ -1984,7 +2045,7 @@ class MainWindow(QMainWindow):
                             receipt, url, later=later, folder=prompt.chosen_folder, name=chosen_name,
                             category=prompt.chosen_category, queue=chosen_queue,
                             due=(prompt.chosen_due if later else None),
-                            expected_bytes=None if later else expected,
+                            expected_bytes=expected, allow_duplicates=prompt.allow_duplicates,
                             request_headers=request_headers,
                         )
                         if prompt.chosen_folder and prompt.chosen_category:
@@ -2033,7 +2094,8 @@ class MainWindow(QMainWindow):
                     self.bridge.finish_discard(receipt)
                 continue
             if request == ['claimed_ack']:
-                self._acked_prompts.add(receipt)
+                if receipt in self.takeover_prompts:
+                    self._acked_prompts.add(receipt)
                 previous = self.manager.jobs.get(receipt)
                 if previous is not None and previous.status == AWAITING_BROWSER:
                     self._acked_prompts.discard(receipt)
@@ -2064,7 +2126,8 @@ class MainWindow(QMainWindow):
             if choice and isinstance(choice[-1], dict):
                 request_headers = choice.pop()
             exclusive = len(choice) > 1 and choice[1] is True
-            should_prompt = (bool(choice) and choice[0]) or getattr(self.manager.settings, 'confirm_browser_downloads', True)
+            should_prompt = ((bool(choice) and choice[0]) or is_drive_download(url)
+                             or getattr(self.manager.settings, 'confirm_browser_downloads', True))
             if should_prompt:
                 self._confirm_browser_file(receipt, url, filename, expected_bytes, exclusive=exclusive,
                                            request_headers=request_headers)
@@ -2076,6 +2139,7 @@ class MainWindow(QMainWindow):
         prompt = BrowserDownloadDialog(
             self.manager.settings, url, page_url=page_url,
             queues=self.queue_names(), default_queue='Main', is_takeover=False,
+            duplicate_check=self.manager.check_duplicates,
             tones_fn=lambda: self.surface.tones, parent=None,
         )
 
@@ -2096,6 +2160,7 @@ class MainWindow(QMainWindow):
                     hold=(later and prompt.chosen_due is None),
                     due=(prompt.chosen_due if later else None),
                     source_page=page_url,
+                    allow_duplicates=prompt.allow_duplicates,
                 )
                 if prompt.chosen_folder and prompt.chosen_category:
                     self.manager.remember_category_folder(prompt.chosen_category, prompt.chosen_folder)
@@ -2144,16 +2209,22 @@ class MainWindow(QMainWindow):
             url, page_url = item if isinstance(item, tuple) else (item, '')
             self._prompt_manual_browser_url(url, page_url)
             return True
-        added_jobs = []
-        try:
-            for item in incoming:
-                url, page_url = item if isinstance(item, tuple) else (item, '')
+        added_jobs, skipped = [], 0
+        for item in incoming:
+            url, page_url = item if isinstance(item, tuple) else (item, '')
+            try:
                 added_jobs.extend(self.manager.add([url], source_page=page_url))
-            added_count = len(added_jobs)
-            self.notify(f'Browser sent {added_count} download' + ('' if added_count == 1 else 's') + '.')
-        except (OSError, ValueError) as exc:
-            self.notify(f'Browser links could not be added: {exc}')
-            return False
+            except DuplicateDownload:
+                if len(incoming) == 1:
+                    self._prompt_manual_browser_url(url, page_url)
+                    return True
+                skipped += 1
+            except (OSError, ValueError) as exc:
+                self.notify(f'Could not add browser link: {exc}')
+        if skipped:
+            self.notify(f'Added {len(added_jobs)} browser downloads. Skipped {skipped} duplicates.')
+        elif added_jobs:
+            self.notify(f'Browser sent {len(added_jobs)} download' + ('' if len(added_jobs) == 1 else 's') + '.')
         self._start_and_present_jobs(added_jobs, open_monitor=True)
         return True
 

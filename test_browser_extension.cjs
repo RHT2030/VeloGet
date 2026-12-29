@@ -172,7 +172,7 @@ test("paired profiles default to handoff in both browsers without scanning pages
     assert.equal((await browser.context.wayline.settings()).automatic, true);
     assert.equal(browser.state.automatic, undefined);
     await browser.start();
-    assert.deepEqual(browser.operations, ["prepare", "pause", "commit"]);
+    assert.deepEqual(browser.operations, firefox ? ["prepare", "pause", "commit"] : ["pause", "prepare", "commit"]);
     await browser.poll();
     assert.ok(browser.operations.includes("cancel"));
     assert.equal(browser.state[alarmName], undefined);
@@ -207,7 +207,7 @@ test("permission loss during preparation or a staged handoff cannot cancel the b
     let checks = 0;
     preparing.api.permissions.contains = async () => ++checks === 1;
     await preparing.start();
-    assert.deepEqual(preparing.operations, ["prepare", "abandon"]);
+    assert.deepEqual(preparing.operations, firefox ? ["prepare", "abandon"] : ["pause", "prepare", "resume", "abandon"]);
     assert.equal(preparing.item.paused, false);
 
     const staged = load({firefox});
@@ -260,7 +260,7 @@ test("first pairing enables only new eligible downloads and keeps existing opt-o
     assert.deepEqual(browser.operations, []);
     browser.item.startTime = new Date(browser.state.automaticSince + 1).toISOString();
     await browser.start();
-    assert.deepEqual(browser.operations, automatic === false ? [] : ["prepare", "pause", "commit"]);
+    assert.deepEqual(browser.operations, automatic === false ? [] : ["pause", "prepare", "commit"]);
     assert.deepEqual(browser.permissionCalls, []);
     assert.deepEqual(browser.scriptCalls, []);
   }
@@ -313,15 +313,117 @@ test("denied or rejected access requests leave the automatic preference off", as
 test("Chromium confirms a staged handoff before cancelling, then activates desktop once", async () => {
   const browser = load();
   await browser.start();
-  assert.deepEqual(browser.operations, ["prepare", "pause", "commit"]);
+  assert.deepEqual(browser.operations, ["pause", "prepare", "commit"]);
   assert.deepEqual(browser.requests[0], {op: "prepare", url: "https://example.com/file.zip", filename: "file.zip",
     bytes: 100, captureAll: true, referer: "https://example.com/private", mode: "exclusive"});
   assert.equal(browser.state[alarmName].phase, "queued");
   assert.equal(browser.state[alarmName].url, undefined);
   await browser.poll();
-  assert.deepEqual(browser.operations, ["prepare", "pause", "commit", "status", "cancel", "activate", "erase", "ack"]);
+  assert.deepEqual(browser.operations, ["pause", "prepare", "commit", "status", "cancel", "activate", "erase", "ack"]);
   assert.equal(browser.state[alarmName], undefined);
   assert.equal(browser.alarms.has(alarmName), false);
+});
+
+test("Drive download endpoints request the desktop prompt in both browsers without forwarding cookies by default", async () => {
+  for (const firefox of [false, true]) {
+    for (const url of [
+      "https://drive.usercontent.google.com/download?id=drive-file&export=download&authuser=0",
+      "https://drive.google.com/uc?export=download&id=drive-file",
+      "https://docs.google.com/uc?export=download&id=drive-file",
+      "https://doc-01-docs.googleusercontent.com/docs/securesc/session/file",
+    ]) {
+      const browser = load({firefox, fields: {url, finalUrl: url},
+        response: {prepare: {receipt, confirm: true, ...(!firefox && {mode: "exclusive"})}}});
+      browser.api.cookies = {getAll: async () => { throw new Error("Cookies require explicit opt-in"); }};
+      await browser.start();
+      assert.equal(browser.requests[0].url, url);
+      assert.equal(browser.requests[0].confirm, true);
+      assert.equal(browser.requests[0].cookies, undefined);
+      await browser.poll();
+      assert.ok(browser.operations.includes("cancel"));
+      assert.equal(browser.operations.includes("resume"), false);
+    }
+  }
+  const ordinary = load({fields: {
+    url: "https://drive.usercontent.google.com.example.com/download?id=drive-file",
+    finalUrl: "https://drive.usercontent.google.com.example.com/download?id=drive-file",
+  }});
+  await ordinary.start();
+  assert.equal(ordinary.requests[0].confirm, undefined);
+});
+
+test("Chromium pauses a fast Drive archive before a delayed prepare and resumes if its prompt cannot be guaranteed", async () => {
+  const browser = load({fields: {
+    url: "https://drive.usercontent.google.com/download?id=drive-file&export=download",
+    finalUrl: "blob:https://drive.google.com/opaque",
+    filename: "project.zip", bytesReceived: 100,
+  }});
+  const originalFetch = browser.context.fetch;
+  let reply;
+  browser.context.fetch = async (url, options) => {
+    if (JSON.parse(options.body).op !== "prepare") return await originalFetch(url, options);
+    assert.equal(browser.item.paused, true, "the file must be held before waiting for the bridge");
+    return await new Promise(resolve => { reply = resolve; });
+  };
+  await browser.start();
+  assert.equal(browser.item.paused, true);
+  assert.equal(browser.operations.includes("cancel"), false);
+  reply({ok: true, json: async () => ({receipt, mode: "exclusive"})});
+  await flush(); await flush();
+  assert.equal(browser.item.paused, false);
+  assert.equal(browser.operations.includes("cancel"), false);
+  assert.ok(browser.operations.includes("abandon"));
+});
+
+test("the determining-filename event overrides an earlier provisional Chrome name", async () => {
+  const browser = load({fields: {filename: "download"}});
+  const item = {...browser.item, filename: "actual-project.zip"};
+  browser.api.downloads.onDeterminingFilename.emit(item, () => browser.operations.push("suggest"));
+  await flush(); await flush();
+  assert.equal(browser.requests[0].filename, "actual-project.zip");
+  await browser.poll();
+  assert.ok(browser.operations.indexOf("cancel") < browser.operations.indexOf("suggest"));
+});
+
+test("unverifiable and opaque Drive downloads pause for an authenticated browser fallback choice", async () => {
+  for (const firefox of [false, true]) for (const opaque of [false, true]) for (const choice of ["browser", "cancel"]) {
+    const url = opaque ? "blob:https://drive.google.com/session-file" :
+      "https://drive.usercontent.google.com/download?id=private-file&export=download";
+    const failure = Object.assign(new Error("Could not verify this private file"), {status: 409});
+    const browser = load({firefox, fields: {url, finalUrl: url}, response: {prepare: failure}});
+    await browser.determine();
+    if (firefox) await browser.start();
+    assert.equal(browser.item.paused, true);
+    assert.equal(browser.operations.includes("cancel"), false);
+    assert.equal(browser.state[alarmName].phase, "browser-choice");
+    assert.equal(browser.openedTabs.length, 1);
+    const message = {type: "wayline-browser-choice", id: 42, prompt: browser.state[alarmName].browserPrompt, choice};
+    const source = {id: "test", url: browser.openedTabs[0].url, frameId: 0};
+    const forged = browser.api.runtime.onMessage.emit(message, {...source, url: "https://drive.google.com/"}, () => {});
+    assert.equal(forged.some(Boolean), false);
+    const result = await new Promise(resolve => browser.api.runtime.onMessage.emit(message, source, resolve));
+    assert.equal(result.ok, true);
+    assert.equal(browser.state[alarmName], undefined);
+    assert.equal(browser.operations.includes("resume"), choice === "browser");
+    assert.equal(browser.operations.includes("cancel"), choice === "cancel");
+    assert.equal(browser.operations.includes("activate"), false);
+    if (opaque) assert.equal(browser.requests.length, 0);
+  }
+});
+
+test("Drive fallback resumes on expiry or when its local prompt cannot open", async () => {
+  for (const cannotOpen of [false, true]) {
+    const browser = load({fields: {url: "blob:https://drive.google.com/private", finalUrl: ""}});
+    if (cannotOpen) browser.api.tabs.create = async () => { throw new Error("Tab unavailable"); };
+    await browser.start();
+    if (!cannotOpen) {
+      browser.state[alarmName].deadline = Date.now() - 1;
+      await browser.poll();
+    }
+    assert.equal(browser.item.paused, false);
+    assert.equal(browser.operations.includes("cancel"), false);
+    assert.equal(browser.state[alarmName], undefined);
+  }
 });
 
 test("a single context command sends a direct URL without starting Chrome", async () => {
@@ -344,17 +446,17 @@ test("Chromium resumes when the desktop fails, disappears, or returns a legacy r
     const browser = load({response: {status}});
     await browser.start();
     await browser.poll();
-    assert.deepEqual(browser.operations, ["prepare", "pause", "commit", "status", "resume", "abandon"]);
+    assert.deepEqual(browser.operations, ["pause", "prepare", "commit", "status", "resume", "abandon"]);
     assert.equal(browser.item.paused, false);
     assert.equal(browser.alarms.has(alarmName), false);
   }
 });
 
-test("Chromium leaves the download alone if the direct probe or protocol negotiation fails", async () => {
+test("Chromium resumes its download if the direct probe or protocol negotiation fails", async () => {
   for (const prepare of [new TypeError("disconnected"), {receipt}]) {
     const browser = load({response: {prepare}});
     await browser.start();
-    assert.deepEqual(browser.operations, ["prepare"]);
+    assert.deepEqual(browser.operations, ["pause", "prepare", "resume"]);
     assert.equal(browser.item.paused, false);
     assert.equal(browser.state[alarmName], undefined);
   }
@@ -365,7 +467,7 @@ test("Chromium retains ownership across a failed activation response and restart
   const first = load({response});
   await first.start();
   await first.poll();
-  assert.deepEqual(first.operations, ["prepare", "pause", "commit", "status", "cancel", "activate"]);
+  assert.deepEqual(first.operations, ["pause", "prepare", "commit", "status", "cancel", "activate"]);
   assert.equal(first.state[alarmName].phase, "owned");
   const restarted = load({automatic: false, fields: first.item, saved: {[alarmName]: {
     ...first.state[alarmName], deadline: Date.now() - 1, phase: "cancelling"
@@ -379,7 +481,7 @@ test("Chromium keeps its original job if its pause cannot be cancelled", async (
   const browser = load({cancelFails: true});
   await browser.start();
   await browser.poll();
-  assert.deepEqual(browser.operations, ["prepare", "pause", "commit", "status", "cancel", "resume", "abandon"]);
+  assert.deepEqual(browser.operations, ["pause", "prepare", "commit", "status", "cancel", "resume", "abandon"]);
   assert.equal(browser.item.state, "in_progress");
 });
 
@@ -402,7 +504,7 @@ test("private navigation and opt-out stay in Chromium while signed, redirected, 
     finalUrl: "https://cdn.example/file.zip?signature=secret",
   }});
   await signed.start();
-  assert.deepEqual(signed.operations, ["prepare", "pause", "commit"]);
+  assert.deepEqual(signed.operations, ["pause", "prepare", "commit"]);
 
   const chunked = load({fields: {
     totalBytes: -1,
@@ -426,7 +528,7 @@ test("private navigation and opt-out stay in Chromium while signed, redirected, 
     response: {prepare: {receipt, confirm: true, mode: "exclusive"}},
   });
   await iso.start();
-  assert.deepEqual(iso.operations, ["prepare", "pause", "commit"]);
+  assert.deepEqual(iso.operations, ["pause", "prepare", "commit"]);
   assert.equal(iso.requests[0].confirm, true);
 
   const browser = load({automatic: false});
@@ -452,7 +554,7 @@ test("site exclusions match the file or referrer hostname and preserve manual se
   }
   const browser = load({saved: {excludedHosts: ["*.example.com", "notexample.com", "https://example.com", 2]}});
   await browser.start();
-  assert.deepEqual(browser.operations, ["prepare", "pause", "commit"]);
+  assert.deepEqual(browser.operations, ["pause", "prepare", "commit"]);
 });
 
 test("selection links keep balanced URL brackets and strip unmatched punctuation", () => {
@@ -474,7 +576,7 @@ test("custom capture suffixes keep compound data types and reject active compone
   assert.deepEqual(Array.from(settings.captureSuffixes), ["tar.zst", "asset_v2", "file+data", "data.exe", "bin.data"]);
   await browser.start();
   assert.equal(browser.requests[0].customSuffix, "tar.zst");
-  assert.deepEqual(browser.operations, ["prepare", "pause", "commit"]);
+  assert.deepEqual(browser.operations, ["pause", "prepare", "commit"]);
 });
 
 test("media scanner collects video sources and VTT/SRT subtitle tracks and optional cookies are forwarded", async () => {
@@ -502,7 +604,7 @@ test("adding a site exclusion releases a paused browser download at the next che
   await browser.start();
   browser.state.excludedHosts = ["example.com"];
   await browser.poll();
-  assert.deepEqual(browser.operations, ["prepare", "pause", "commit", "resume", "abandon"]);
+  assert.deepEqual(browser.operations, ["pause", "prepare", "commit", "resume", "abandon"]);
   assert.equal(browser.state[alarmName], undefined);
 });
 
@@ -519,7 +621,7 @@ test("restart releases an uncommitted pause and disabling releases a committed p
   await active.start();
   assert.equal(await active.context.stopWaylineTakeovers(), 0);
   assert.equal(active.state.automatic, false);
-  assert.deepEqual(active.operations, ["prepare", "pause", "commit", "resume", "abandon"]);
+  assert.deepEqual(active.operations, ["pause", "prepare", "commit", "resume", "abandon"]);
 });
 
 test("Chromium holds suggest() across fast 100%-buffered subtitle and ISO downloads until cancel, or releases suggest() on decline", async () => {
@@ -624,8 +726,8 @@ test("Safe Browsing scanning states and transient post-commit changes never resu
   }
 });
 
-test("discardInBrowser removes already-completed tiny files and abandons claimed handoff if cancel fails", async () => {
-  // 1. Already-completed file during claimed discard calls removeFile() + erase()
+test("discardInBrowser preserves completed files and abandons claimed handoff if cancel fails", async () => {
+  // A completed browser copy must survive even when the desktop prompt is cancelled.
   const removed = [];
   const tiny = load({
     fields: {filename: "C:\\Downloads\\shopledger.zip", totalBytes: 33126},
@@ -636,9 +738,10 @@ test("discardInBrowser removes already-completed tiny files and abandons claimed
   tiny.item.state = "complete";
   tiny.item.paused = false;
   await tiny.poll();
-  assert.deepEqual(removed, [42]);
-  assert.ok(tiny.operations.includes("erase"));
-  assert.ok(tiny.operations.includes("ack"));
+  assert.deepEqual(removed, []);
+  assert.equal(tiny.operations.includes("erase"), false);
+  assert.equal(tiny.operations.includes("ack"), false);
+  assert.ok(tiny.operations.includes("abandon"));
 
   // 2. Persistent cancel failure during claimed abandons so desktop closes its prompt instead of duplicating
   const unkillable = load({

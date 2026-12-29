@@ -469,11 +469,15 @@ class TransferTests(unittest.TestCase):
         self.assertEqual(self.events[0][1], None)
         self.assertEqual(self.events[-1], (len(PAYLOAD), len(PAYLOAD)))
 
+    def test_browser_stream_without_length_is_checked_at_completion(self):
+        self.download("/unknown", DownloadOptions(expected_bytes=len(PAYLOAD), direct_source=True))
+        self.assert_payload()
+
     def test_browser_size_is_checked_before_publication(self):
         for path in ("/range", "/unknown"):
             with self.subTest(path=path):
                 with self.assertRaisesRegex(ValueError, "differs from the browser download"):
-                    self.download(path, DownloadOptions(expected_bytes=len(PAYLOAD) - 1))
+                    self.download(path, DownloadOptions(expected_bytes=len(PAYLOAD) - 1, direct_source=True))
                 self.assertFalse(self.target.exists())
                 self.assertFalse(self.target.with_name(".file.bin.wayline-part").exists())
         self.download(options=DownloadOptions(expected_bytes=len(PAYLOAD)))

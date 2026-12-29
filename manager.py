@@ -16,7 +16,7 @@ import re
 from stat import S_ISREG
 from threading import Event, Lock, Thread
 import time
-from urllib.parse import unquote, urlsplit, urlunsplit
+from urllib.parse import parse_qs, unquote, urlsplit, urlunsplit
 from urllib.error import HTTPError, URLError
 from uuid import uuid4
 
@@ -205,6 +205,7 @@ class Job:
     source_page: str = ''
     source_refreshed: bool = False
     browser_handoff: str = ''
+    browser_source: bool = False
 
     @property
     def name(self):
@@ -225,13 +226,80 @@ class QueueInUse(RuntimeError):
     pass
 
 
+def _drive_file_id(url):
+    parsed = urlsplit(url)
+    if parsed.scheme.lower() not in {'http', 'https'}:
+        return ''
+    host = (parsed.hostname or '').lower()
+    if host not in {'drive.google.com', 'drive.usercontent.google.com', 'docs.google.com'}:
+        return ''
+    match = re.fullmatch(r'/file/d/([A-Za-z0-9_-]+)(?:/.*)?', parsed.path)
+    if match:
+        return match.group(1)
+    if parsed.path.rstrip('/') in {'/uc', '/open', '/download'}:
+        ids = parse_qs(parsed.query).get('id', [])
+        if len(ids) == 1 and re.fullmatch(r'[A-Za-z0-9_-]+', ids[0]):
+            return ids[0]
+    return ''
+
+
+def is_drive_download(url):
+    """Whether a URL identifies a stable Google Drive file."""
+    try:
+        return bool(_drive_file_id(url))
+    except (TypeError, ValueError):
+        return False
+
+
+def download_identity(url):
+    """Keep meaningful URL queries; Drive transport tokens do not change its file ID."""
+    drive_id = _drive_file_id(url)
+    if drive_id:
+        return ('drive', drive_id)
+    parsed = urlsplit(url)
+    scheme = parsed.scheme.lower()
+    port = parsed.port
+    if port == {'http': 80, 'https': 443, 'ftp': 21}.get(scheme):
+        port = None
+    return (scheme, (parsed.hostname or '').lower(), port, parsed.path or '/', parsed.query)
+
+
+@dataclass(frozen=True)
+class DuplicateMatch:
+    index: int
+    url: str
+    reason: str
+    target: str = ''
+    job_id: str = ''
+    status: str = ''
+
+
+class DuplicateDownload(ValueError):
+    def __init__(self, duplicates):
+        self.duplicates = list(duplicates)
+        super().__init__('This download already exists. Choose to skip it or download another copy.')
+
+
 class _BatchTargets:
     """Share directory and filename lookups within one synchronous batch."""
 
     def __init__(self, jobs):
+        jobs = list(jobs)
         self.reserved = {os.path.normcase(job.target) for job in jobs}
         self.directories = {}
         self.next_suffix = {}
+        self.by_url = {}
+        self.by_target = {}
+        for job in jobs:
+            if job.status != 'Cancelled':
+                self.remember(job)
+
+    def remember(self, job):
+        self.by_target.setdefault(os.path.normcase(job.target), job)
+        try:
+            self.by_url.setdefault(download_identity(job.url), job)
+        except (TypeError, ValueError):
+            pass
 
     def directory(self, folder):
         if folder not in self.directories:
@@ -401,6 +469,7 @@ class Manager:
                 job.source_refreshed = bool(job.source_refreshed)
                 if job.browser_handoff not in ('start', 'later'):
                     job.browser_handoff = ''
+                job.browser_source = bool(job.browser_source or job.browser_handoff)
                 if (not isinstance(job.retry_at, (int, float)) or not math.isfinite(job.retry_at)
                         or job.status != 'Scheduled'):
                     job.retry_at = None
@@ -562,18 +631,13 @@ class Manager:
         job.status = 'Queued' if auto_resume else 'Held'
         self.changed()
 
-    def add(self, urls, *, folder='', name='', category='', queue='Main', hold=False, due=None,
-            username='', password='', expected_bytes=None, source_page='', request_headers=None,
-            _save=True, _handoff=None, _batch=None):
-        validated = list(dict.fromkeys(validate_url(url) for url in urls if url.strip()))
+    def _addition_plans(self, urls, folder, name, category, batch):
+        validated = [(index, validate_url(url)) for index, url in enumerate(urls) if url.strip()]
         if not validated:
             raise ValueError('Enter at least one download URL.')
-        if expected_bytes is not None and (type(expected_bytes) is not int or expected_bytes <= 0 or len(validated) != 1):
-            raise ValueError('A browser handoff requires one file with a known size.')
-        batch = _batch or _BatchTargets(self.jobs.values())
         plans = []
         category = category.strip()
-        for url in validated:
+        for index, url in validated:
             filename = filename_for(url, name if len(validated) == 1 else '')
             if is_hls(url):
                 filename = filename_for(url, f'{Path(filename).stem}.ts')
@@ -582,8 +646,49 @@ class Manager:
             resolved_category = category or (rule.name if rule else category_for(filename))
             remembered_folder = self.settings.category_folders.get(resolved_category, '')
             directory = batch.directory(folder or (rule.folder if rule else '') or remembered_folder or self.settings.folder)
-            plans.append((url, filename, directory, resolved_category))
-        for directory in {plan[2] for plan in plans}:
+            plans.append((index, url, filename, directory, resolved_category))
+        return plans
+
+    def _duplicate_plans(self, plans, batch, explicit_name=False):
+        duplicates, seen = [], set()
+        for index, url, filename, directory, _category in plans:
+            identity = download_identity(url)
+            previous = batch.by_url.get(identity)
+            if previous is not None:
+                duplicates.append(DuplicateMatch(index, url, 'url', previous.target, previous.id, previous.status))
+            elif identity in seen:
+                duplicates.append(DuplicateMatch(index, url, 'batch', str(directory / filename)))
+            elif explicit_name or Path(filename).suffix:
+                target = directory / filename
+                target_job = batch.by_target.get(os.path.normcase(str(target))) if explicit_name else None
+                if target_job is not None:
+                    duplicates.append(DuplicateMatch(index, url, 'target', target_job.target,
+                                                     target_job.id, target_job.status))
+                elif target.is_file():
+                    duplicates.append(DuplicateMatch(index, url, 'disk', str(target)))
+            seen.add(identity)
+        return duplicates
+
+    def check_duplicates(self, urls, *, folder='', name='', category=''):
+        """Inspect an addition without creating directories, reserving names, or saving."""
+        batch = _BatchTargets(self.jobs.values())
+        plans = self._addition_plans(urls, folder, name, category, batch)
+        return self._duplicate_plans(plans, batch, len(plans) == 1 and bool(name.strip()))
+
+    def add(self, urls, *, folder='', name='', category='', queue='Main', hold=False, due=None,
+            username='', password='', expected_bytes=None, source_page='', request_headers=None,
+            allow_duplicates=False, browser_source=False, _save=True, _handoff=None, _batch=None,
+            _check_target=True):
+        batch = _batch or _BatchTargets(self.jobs.values())
+        plans = self._addition_plans(urls, folder, name, category, batch)
+        if expected_bytes is not None and (type(expected_bytes) is not int or expected_bytes <= 0 or len(plans) != 1):
+            raise ValueError('A browser handoff requires one file with a known size.')
+        if not allow_duplicates:
+            duplicates = self._duplicate_plans(plans, batch,
+                                               _check_target and len(plans) == 1 and bool(name.strip()))
+            if duplicates:
+                raise DuplicateDownload(duplicates)
+        for directory in {plan[3] for plan in plans}:
             directory.mkdir(parents=True, exist_ok=True)
             if not directory.is_dir():
                 raise ValueError('Choose a download folder.')
@@ -595,16 +700,18 @@ class Manager:
                 val = request_headers.get(header_key, '')
                 if isinstance(val, str) and val.strip():
                     clean_headers[header_key] = val.strip()
-        for url, filename, directory, job_category in plans:
+        for _index, url, filename, directory, job_category in plans:
             target = batch.reserve(directory, filename)
             status = 'Scheduled' if due and due > time.time() else 'Held' if hold else 'Queued'
             job_id, handoff_choice = _handoff or (uuid4().hex, '')
             job = Job(job_id, url, str(target), job_category,
                       queue.strip() or 'Main', AWAITING_BROWSER if _handoff else status,
                       due=due if status == 'Scheduled' else None, browser_handoff=handoff_choice,
+                      browser_source=bool(browser_source or _handoff),
                       expected_bytes=expected_bytes, partial_folder=self.settings.partial_folder,
                       source_page=clean_page)
             self.jobs[job.id] = job
+            batch.remember(job)
             if username:
                 self._credentials[job.id] = (username, password)
             if clean_headers:
@@ -662,7 +769,7 @@ class Manager:
                 self._headers[receipt] = saved_headers
             raise
 
-    def import_entries(self, entries) -> list[Job]:
+    def import_entries(self, entries, *, allow_duplicates=False) -> list[Job]:
         """Batch-import structured QueueEntry records with a single durable fsync."""
         imported = []
         batch = _BatchTargets(self.jobs.values())
@@ -676,6 +783,8 @@ class Manager:
                     hold=entry.hold,
                     _save=False,
                     _batch=batch,
+                    allow_duplicates=allow_duplicates,
+                    _check_target=False,
                 )
             except (OSError, ValueError):
                 continue
@@ -959,8 +1068,7 @@ class Manager:
         worker = Worker(Event(), time.monotonic(), refresh=refresh, bandwidth=bandwidth)
         self._workers[job.id] = worker
         username, password = self._credentials.get(job.id, ('', ''))
-        direct_source = bool(job.browser_handoff and not refresh and job.expected_bytes is not None
-                             and not job.source_refreshed and not username)
+        direct_source = bool(job.browser_source or job.browser_handoff)
         scanner, arguments = self.settings.scan_executable, self.settings.scan_arguments
         saved_login_origins = tuple(self.settings.login_origins or ())
         def check_file(path):

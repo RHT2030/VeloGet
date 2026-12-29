@@ -15,7 +15,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 
 from categories import CategoryRule
-from manager import AWAITING_BROWSER, Manager, Worker, filename_for
+from manager import AWAITING_BROWSER, DuplicateDownload, Manager, Worker, filename_for
 from scheduling import QueueSchedule
 from transfer import DownloadOptions, DownloadPaused
 
@@ -320,10 +320,12 @@ class ManagerTests(unittest.TestCase):
         self.destination.mkdir()
         existing = self.destination / "invoice.pdf"
         existing.write_bytes(b"existing file")
-        first, second = self.manager.add([
-            BASE_URL + "invoice.pdf#screen", BASE_URL + "invoice.pdf", BASE_URL + "invoice.pdf?revision=2",
-        ])
-        self.assertEqual((first.name, second.name), ("invoice (2).pdf", "invoice (3).pdf"))
+        urls = [BASE_URL + "invoice.pdf#screen", BASE_URL + "invoice.pdf", BASE_URL + "invoice.pdf?revision=2"]
+        with self.assertRaises(DuplicateDownload):
+            self.manager.add(urls)
+        first, second, third = self.manager.add(urls, allow_duplicates=True)
+        self.assertEqual((first.name, second.name, third.name),
+                         ("invoice (2).pdf", "invoice (3).pdf", "invoice (4).pdf"))
         self.assertEqual(existing.read_bytes(), b"existing file")
         for job in self.manager.add([BASE_URL + "%2e%2e%2foutside.zip", BASE_URL + "%5c%3a%3f.txt"]):
             self.assertEqual(Path(job.target).parent, self.destination)

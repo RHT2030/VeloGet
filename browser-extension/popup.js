@@ -508,7 +508,7 @@ async function updateSyncBanner(config) {
   try {
     const info = await ping(config);
     banner.className = "sync-banner ok";
-    title.textContent = `Connected to VeloGet ${info.version || "2.0.1"}`;
+    title.textContent = `Connected to VeloGet ${info.version || "2.0.2"}`;
     const live = (typeof desktopStatus === "function" && typeof document?.createElement === "function")
       ? await desktopStatus(config) : null;
     if (live && Number.isFinite(live.active)) {
@@ -526,7 +526,7 @@ async function updateSyncBanner(config) {
     if (repaired?.token) {
       byId("token").value = repaired.token;
       banner.className = "sync-banner ok";
-      title.textContent = "Connected to VeloGet 2.0.1";
+      title.textContent = "Connected to VeloGet 2.0.2";
       note.textContent = "Paired and ready to download.";
       if (btn) btn.textContent = "Synced";
       await updateAutomatic();

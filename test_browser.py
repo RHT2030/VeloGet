@@ -134,6 +134,19 @@ class BridgeTests(unittest.TestCase):
         payload.update(overrides)
         return self.takeover("prepare", **payload)
 
+    def test_drive_files_require_verification_and_confirmation_on_both_browsers(self):
+        for mode in (None, 'exclusive'):
+            for url in ('https://drive.usercontent.google.com/download?id=abc&export=download',
+                        'https://drive.google.com/uc?export=download&id=abc',
+                        'https://doc-12-ac.googleusercontent.com/docs/securesc/file'):
+                with self.subTest(mode=mode, url=url):
+                    self.assertEqual(self.prepare(url=url, mode=mode, bytes=99)[0], 409)
+                    status, result = self.prepare(url=url, mode=mode)
+                    self.assertEqual(status, 200)
+                    self.assertTrue(result['confirm'])
+        _, foreign = self.prepare(url='https://drive.google.com.example.org/uc?id=abc')
+        self.assertNotIn('confirm', foreign)
+
     def test_takeover_commit_is_idempotent_and_ack_follows_completion(self):
         status, result = self.prepare()
         self.assertEqual(status, 200)
@@ -166,7 +179,7 @@ class BridgeTests(unittest.TestCase):
         status, _, body = self.request({}, path="/v1/ping", headers={"Origin": CHROMIUM_ORIGIN})
         self.assertEqual(status, 200)
         payload = json.loads(body)
-        self.assertEqual(payload, {"ok": True, "version": "2.0.1", "takeover": True})
+        self.assertEqual(payload, {"ok": True, "version": "2.0.2", "takeover": True})
 
     def test_takeover_rejects_ineligible_inputs_and_expired_prepare(self):
         for values in ({"filename": "bad.bat"}, {"filename": "page.html"}, {"filename": "app.application"},
@@ -314,7 +327,7 @@ class BridgeTests(unittest.TestCase):
                     body = json.loads(resp.read())
                     self.assertEqual(resp.status, 200)
                     self.assertEqual(body, {"ok": True, "token": "local-test-token",
-                                            "version": "2.0.1", "port": self.port, "takeover": True})
+                                            "version": "2.0.2", "port": self.port, "takeover": True})
                 finally:
                     connection.close()
         self.assertTrue(self.bridge.extension_paired)
@@ -377,7 +390,7 @@ class BridgeTests(unittest.TestCase):
         # /v1/ping stays backward-compatible.
         ping_code, _, ping_body = self.request({}, path="/v1/ping", headers={"Origin": CHROMIUM_ORIGIN})
         self.assertEqual(ping_code, 200)
-        self.assertEqual(json.loads(ping_body), {"ok": True, "version": "2.0.1", "takeover": True})
+        self.assertEqual(json.loads(ping_body), {"ok": True, "version": "2.0.2", "takeover": True})
 
 
 class DiscoveryTests(unittest.TestCase):

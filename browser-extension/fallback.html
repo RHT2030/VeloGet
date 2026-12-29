@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VeloGet — Google Drive download</title>
+  <link rel="stylesheet" href="fallback.css">
+</head>
+<body>
+  <main>
+    <img src="icon-48.png" alt="" width="48" height="48">
+    <h1>Google Drive download</h1>
+    <p id="filename"></p>
+    <p>This private or session-only download could not be verified by VeloGet. Your browser download is paused.</p>
+    <p>Continue using your signed-in browser, or cancel this download.</p>
+    <div><button id="browser" disabled>Continue in browser</button><button id="cancel" disabled>Cancel download</button></div>
+    <p id="status" role="status">Checking download…</p>
+    <p class="hint">Closing this tab resumes the browser download. It also resumes automatically after two minutes.</p>
+  </main>
+  <script src="fallback.js"></script>
+</body>
+</html>

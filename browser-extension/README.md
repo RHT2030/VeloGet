@@ -5,6 +5,12 @@ After installation and pairing, **automatic download handoff** is on by default 
 
 VeloGet leaves new downloads in the browser while the browser flags a suspicious filename or has a security scan pending. A cleared ISO or installer still requires confirmation in VeloGet.
 
+## Google Drive and duplicate downloads
+
+After upgrading, reload the extension from the installed folder and check that automatic handoff is enabled. Start a download using Drive's **Download** button. For eligible direct files, VeloGet opens **Download File Info** even when automatic start is enabled. If the file is already listed or saved, choose **Skip** or explicitly allow another copy.
+
+For a supported Drive download that only your browser can access, VeloGet can open a separate choice tab. Choose **Continue in browser** or **Cancel download**. Closing that tab or waiting two minutes resumes the browser download. Cookie forwarding is optional and remains off unless you enable it. Private browsing, exclusions, unsafe files and downloads still under browser security review are excluded. An unpaired or unreachable desktop app cannot take over a direct download.
+
 ## Video & subtitle picker
 
 1. Open a video page and choose **Enable video picker** in the VeloGet popup. Approve the browser's permission request for that site.

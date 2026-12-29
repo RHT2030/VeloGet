@@ -150,7 +150,11 @@ globalThis.wayline = (() => {
         signal: abort.signal
       });
       const result = await response.json();
-      if (!response.ok) throw new Error(result.error || `Desktop returned ${response.status}.`);
+      if (!response.ok) {
+        const error = new Error(result.error || `Desktop returned ${response.status}.`);
+        error.status = response.status;
+        throw error;
+      }
       return result;
     } catch (error) {
       if (error.name === "AbortError" || error instanceof TypeError) {

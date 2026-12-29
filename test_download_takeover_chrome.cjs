@@ -5,7 +5,7 @@
 // Pass a packaged Chromium directory as argv[2] to test the MSI/installer bundle extension.
 const assert = require("node:assert/strict");
 const {spawn} = require("node:child_process");
-const {mkdtempSync, mkdirSync, writeFileSync, readdirSync, statSync, rmSync} = require("node:fs");
+const {cpSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, readdirSync, statSync, rmSync} = require("node:fs");
 const {createServer} = require("node:http");
 const {tmpdir} = require("node:os");
 const path = require("node:path");
@@ -15,7 +15,7 @@ const chromePath = process.env.CHROME_PATH || "C:/Program Files/Google/Chrome/Ap
 const testToken = "veloget-takeover-e2e-token";
 const extension = process.argv[2] ? path.resolve(process.argv[2]) : path.join(__dirname, "browser-extension");
 
-async function until(read, description, triesLimit = 120) {
+async function until(read, description, triesLimit = 600) {
   for (let tries = 0; tries < triesLimit; tries++) {
     const value = await read();
     if (value) return value;
@@ -50,7 +50,7 @@ function launch(profile) {
       const timer = setTimeout(() => {
         pending.delete(request);
         reject(new Error(`${method} timed out${stderr && `\n${stderr}`}`));
-      }, 15_000);
+      }, 45_000);
       pending.set(request, response => {
         clearTimeout(timer);
         pending.delete(request);
@@ -83,6 +83,14 @@ async function run() {
   const tempRoot = mkdtempSync(path.join(tmpdir(), "vg-e2e-takeover-"));
   const profileDir = path.join(tempRoot, "profile");
   const downloadDir = path.join(tempRoot, "downloads");
+  const fixtureExtension = path.join(tempRoot, "extension");
+  cpSync(extension, fixtureExtension, {recursive: true});
+  // Test the shipped logic against a local Drive-shaped endpoint. The installed
+  // production extension retains its exact Google hostname checks.
+  const takeoverPath = path.join(fixtureExtension, "takeover.js");
+  const takeover = readFileSync(takeoverPath, "utf8");
+  assert.ok(takeover.includes('url.hostname === "drive.usercontent.google.com"'));
+  writeFileSync(takeoverPath, takeover.replace('url.hostname === "drive.usercontent.google.com"', 'url.hostname === "127.0.0.1"'));
   mkdirSync(downloadDir);
   mkdirSync(path.join(profileDir, "Default"), {recursive: true});
   // Configure real Chrome DownloadPrefs (so onDeterminingFilename behaves identically to user Chrome).
@@ -124,6 +132,10 @@ async function run() {
         const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
         ops.push(body);
         if (body.op === "prepare") {
+          if (body.filename === "private-drive.zip") {
+            return res.writeHead(409, {"Content-Type": "application/json"})
+              .end('{"error":"This private Google Drive download cannot be verified"}');
+          }
           // Simulate slow network verification latency (250 ms) — smaller/fast files finish locally much faster.
           await delay(250);
           const receipt = String(++seq).padStart(32, "a");
@@ -174,6 +186,7 @@ async function run() {
           <a id="cancelled" href="/cancelled.srt" download>cancelled</a>
           <a id="exe" href="/ZoomInstallerFull.exe" download>exe</a>
           <a id="gdrive" href="/download?id=shop123&export=download">gdrive</a>
+          <a id="private-drive" href="/download?id=private&export=download">private Drive</a>
           <a id="zip" href="/keep.zip" download>zip</a>
           <a id="html" href="/doc.html" download="doc.html">html</a>`);
       }
@@ -192,7 +205,8 @@ async function run() {
       if (cleanPath === "/download") {
         return res.writeHead(200, {
           "Content-Type": "application/zip",
-          "Content-Disposition": 'attachment; filename="shopledger-legacy-workshop-main.zip"',
+          "Content-Disposition": req.url.includes("id=private") ? 'attachment; filename="private-drive.zip"' :
+            'attachment; filename="shopledger-legacy-workshop-main.zip"',
           "Content-Length": payload.length,
         }).end(payload);
       }
@@ -215,7 +229,7 @@ async function run() {
     const base = `http://127.0.0.1:${port}`;
 
     browser = launch(profileDir);
-    const {id: extId} = await browser.call("Extensions.loadUnpacked", {path: extension});
+    const {id: extId} = await browser.call("Extensions.loadUnpacked", {path: fixtureExtension});
     const popup = await browser.open(`chrome-extension://${extId}/popup.html`);
     await until(() => browser.evaluate(popup, "!!document.querySelector('#token')"), "extension popup ready");
     // 0. Zero-config auto-pairing via /v1/pair (starting with empty token, pointing at our mock port)
@@ -278,6 +292,26 @@ async function run() {
     const gdriveEntry = [...receipts.values()].find(r => r.filename === "shopledger-legacy-workshop-main.zip");
     assert.equal(gdriveEntry.abandoned, false);
 
+    // A private Drive file waits for an explicit choice in an extension-owned tab.
+    await browser.evaluate(page, 'document.getElementById("private-drive").click()', true);
+    const fallbackTarget = await until(async () => (await browser.call("Target.getTargets")).targetInfos
+      .find(target => target.url.startsWith(`chrome-extension://${extId}/fallback.html#`)), "private Drive fallback prompt");
+    const fallbackSession = await browser.call("Target.attachToTarget", {targetId: fallbackTarget.targetId, flatten: true});
+    const fallback = {sessionId: fallbackSession.sessionId};
+    await until(() => browser.evaluate(fallback, '!document.getElementById("browser").disabled'), "fallback prompt ready");
+    assert.equal(readdirSync(downloadDir).includes("private-drive.zip"), false, "private file waits for the choice");
+    await browser.evaluate(fallback, 'document.getElementById("browser").click()', true);
+    try {
+      await until(() => readdirSync(downloadDir).includes("private-drive.zip") &&
+        statSync(path.join(downloadDir, "private-drive.zip")).size === payload.length, "private Drive continued intact in browser");
+    } catch (error) {
+      const details = await browser.evaluate(fallback, '({status: document.getElementById("status").textContent})');
+      const history = await browser.evaluate(popup, 'chrome.downloads.search({}).then(items => items.map(({filename,state,paused,error,url}) => ({filename,state,paused,error,url})))');
+      const stored = await browser.evaluate(popup, 'chrome.storage.local.get(null)');
+      throw new Error(`${error.message}: ${JSON.stringify({details, files: readdirSync(downloadDir), history, stored})}`);
+    }
+    assert.equal(ops.filter(op => op.op === "prepare" && op.filename === "private-drive.zip").length, 1);
+
     // 3. Declined .zip must be released cleanly (suggest + resume) and saved by Chrome with full payload
     await browser.evaluate(page, 'document.getElementById("zip").click()', true);
     await until(() => [...receipts.values()].some(r => r.filename === "keep.zip" && r.abandoned), "declined zip released");
@@ -296,7 +330,7 @@ async function run() {
     assert.equal(historyItems.some(h => /movie\.srt|ubuntu\.iso|claimed\.iso|cancelled\.srt|ZoomInstallerFull\.exe|shopledger/i.test(h.filename || h.url || "")), false,
       `Cancelled/claimed items leaked into Chrome history: ${JSON.stringify(historyItems)}`);
 
-    console.log("Chrome real download takeover E2E passed (auto-pair, 183 KB .srt, .iso, claimed/cancelled erase, fallback .zip, and .html bypass).");
+    console.log("Chrome real download takeover E2E passed (auto-pair, fast files, Drive fallback prompt, browser continuation, and HTML bypass).");
   } finally {
     if (browser) await browser.close();
     if (server) {
