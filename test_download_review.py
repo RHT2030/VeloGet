@@ -1,5 +1,7 @@
 """Exercise user decisions through real Qt dialogs and the local handoff state machine."""
+import base64
 import os
+import time
 from pathlib import Path
 import tempfile
 import unittest
@@ -48,6 +50,68 @@ class DownloadReviewTests(unittest.TestCase):
     def ack(self, receipt):
         self.bridge._takeover_request(dict(op='ack', receipt=receipt))
         self.window.process_takeovers()
+
+    def test_drive_stream_waits_for_approval_and_checks_duplicates(self):
+        url = 'https://drive.usercontent.google.com/download?id=Sample'
+        content = b'%PDF-1.5\n' + b'hello' * 12000
+        def send(**data):
+            status, response = self.bridge._drive.handle(data, 'chrome-extension://' + 'a'*32)
+            self.assertEqual(status, 200)
+            return response
+        def prompt():
+            receipt = send(op='open', url=url, filename='sample.pdf', bytes=len(content))['receipt']
+            self.window.process_takeovers()
+            dialog, = self.window._browser_dialogs
+            self.assertTrue(dialog.isVisible())
+            self.assertFalse(dialog.later_btn.isVisible())
+            return receipt, dialog
+        receipt, dialog = prompt()
+        self.assertFalse(self.manager.jobs)
+        self.assertEqual(send(op='status', receipt=receipt)['state'], 'pending')
+        with patch.object(self.window, 'open_download_window') as opened:
+            dialog.start_btn.click()
+            opened.assert_called_once()
+        job, = self.manager.jobs.values()
+        self.assertTrue(job.drive_session)
+        self.assertEqual(job.url, url)
+        deadline = time.monotonic() + 10
+        while send(op='status', receipt=receipt)['state'] == 'pending' and time.monotonic() < deadline:
+            self.manager.tick()
+            time.sleep(.01)
+        send(op='push', receipt=receipt, offset=0, data=base64.b64encode(content).decode())
+        send(op='finish', receipt=receipt, offset=len(content))
+        while job.status not in ('Completed', 'Failed') and time.monotonic() < deadline:
+            self.manager.tick()
+            time.sleep(.01)
+        self.assertEqual(job.status, 'Completed', job.error)
+        self.assertEqual(Path(job.target).read_bytes(), content)
+        repeat, duplicate = prompt()
+        self.assertFalse(duplicate.start_btn.isEnabled())
+        duplicate.cancel_btn.click()
+        self.assertEqual(send(op='status', receipt=repeat)['state'], 'stopped')
+        self.assertEqual(len(self.manager.jobs), 1)
+
+    def test_even_a_legacy_auto_start_profile_gets_a_prompt_before_queueing(self):
+        self.manager.settings.show_transfer_window = False
+        receipt, prompt = self.request()
+        self.assertTrue(prompt.isVisible())
+        self.assertTrue(prompt.start_btn.isEnabled())
+        self.assertFalse(prompt.dont_ask.isVisible())
+        self.assertFalse(self.manager.jobs)
+        self.ack(receipt)
+        order = []
+        with patch.object(self.window, 'open_download_window', side_effect=lambda *a, **k: order.append('show')), \
+             patch.object(self.manager, 'tick', side_effect=lambda: order.append('tick') or []):
+            prompt.start_btn.click()
+        self.assertEqual(order, ['show', 'tick'])
+        self.assertTrue(next(iter(self.manager.jobs.values())).browser_source)
+
+    def test_unavailable_download_notifies_without_queueing_a_file(self):
+        self.bridge._takeover_request({'op':'blocked','filename':'sensitive-name.zip'})
+        self.window.process_takeovers()
+        self.assertIn('VeloGet extension', self.window.banner.text())
+        self.assertNotIn('sensitive-name.zip', self.window.banner.text())
+        self.assertFalse(self.manager.jobs)
 
     def test_auto_start_still_prompts_for_repeat_and_skip_keeps_original(self):
         original, = self.manager.add([URL], hold=True)

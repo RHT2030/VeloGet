@@ -56,6 +56,7 @@ class DownloadOptions:
     cookies: str = ""
     allow_gzip: bool = True
     auto_rename_on_collision: bool = False
+    browser_stream: object | None = None
 
 
 class DownloadPaused(Exception):
@@ -97,6 +98,7 @@ _CHUNK = 1024 * 1024
 _FILE_BUFFER = 4 * 1024 * 1024
 _PUBLISH_CHUNK = 8 * 1024 * 1024
 _MAX_DECOMPRESSED = 256 * 1024 * 1024
+_MAX_BROWSER_STREAM = 8 * 1024 * 1024 * 1024
 _TIMEOUT = 15
 _MIN_RANGE = 256 * 1024
 _MIN_SPLIT = 128 * 1024
@@ -842,6 +844,9 @@ def probe_url_metadata(url: str, options: DownloadOptions, stop: threading.Event
     """Probe remote HTTP(S) URL for filename, size, resumability, and content-type."""
     ev = stop or threading.Event()
     _stop_check(ev)
+    if options.browser_stream is not None:
+        return {"filename": "", "total": _browser_stream_size(options.browser_stream, options.expected_bytes),
+                "resumable": False, "content_type": "", "final_url": ""}
     parsed = urllib.parse.urlsplit(url.strip())
     if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
         raise ValueError("Metadata probe requires an HTTP or HTTPS URL.")
@@ -1933,6 +1938,118 @@ def _publish(target: Path, work: Path, state: dict, size: int, stop: threading.E
     return published
 
 
+def _browser_stream_size(source, expected=None):
+    try:
+        size = source.size
+    except Exception:
+        raise ValueError("The browser file stream is unavailable.") from None
+    for value in (size, expected):
+        if value is not None and (type(value) is not int or not 0 <= value <= _MAX_BROWSER_STREAM):
+            raise ValueError("Browser file streams must be between 0 bytes and 8 GiB.")
+    if size is not None and expected is not None and size != expected:
+        raise ValueError("The browser file stream size differs from the expected download.")
+    return size if size is not None else expected
+
+
+def _run_browser_download(target, options, stop, progress):
+    """Consume a single-use RAM source without probing or replaying its URL."""
+    source = options.browser_stream
+    limiter = None
+    state = None
+    started = False
+    try:
+        _stop_check(stop)
+        if not 1 <= options.connections <= 32 or not 0 <= options.retries <= 10 or options.limit_kib < 0:
+            raise ValueError("Use 1–32 connections, 0–10 retries, and a nonnegative speed limit.")
+        if any(not callable(getattr(source, name, None)) for name in ("start", "read", "close")):
+            raise ValueError("The browser file stream is unavailable.")
+        total = _browser_stream_size(source, options.expected_bytes)
+        target = Path(target).absolute()
+        if not target.name:
+            raise FileExistsError("The download destination already exists.")
+        if target.exists() or target.is_symlink() or target.is_junction():
+            if options.auto_rename_on_collision and not _work_dir(target, options.partial_folder).exists():
+                target = _unique_target_path(target)
+            else:
+                raise FileExistsError("The download destination already exists.")
+        from windows_files import has_link_component
+        if has_link_component(target.parent):
+            raise ValueError("The download destination folder cannot contain a symbolic link or junction.")
+        work = _work_dir(target, options.partial_folder)
+        if options.partial_folder and has_link_component(work.parent):
+            raise ValueError("The temporary parts folder cannot contain a symbolic link or junction.")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if options.partial_folder:
+            work.parent.mkdir(parents=True, exist_ok=True)
+        _check_disk_space(work.parent, total)
+        if work.parent != target.parent:
+            _check_disk_space(target.parent, total)
+        info = _Info(total, False)
+        # Single-mode state is never resumed. Persist neither URLs nor browser credentials.
+        state, _, _ = _prepare(work, _digest("browser-stream"), info, "single", 1)
+        limiter = _Limiter(options.limit_kib, stop, options.shared_bandwidth)
+        reporter = _Progress(0, total, progress)
+        if options.on_metadata is not None:
+            options.on_metadata({"resumable": False, "etag": "", "last_modified": "", "host": ""})
+        part = work / "part-00.bin"
+        _check_file(part)
+        size = 0
+        with part.open("wb", buffering=_FILE_BUFFER) as output:
+            _stop_check(stop)
+            started = True
+            try:
+                source.start(stop)
+            except Exception:
+                _stop_check(stop)
+                raise ValueError("The browser file stream could not be started. Retry from its source page.") from None
+            while True:
+                _stop_check(stop)
+                requested = min(_read_chunk_size(limiter), _MAX_BROWSER_STREAM - size + 1)
+                try:
+                    block = source.read(requested)
+                except Exception:
+                    _stop_check(stop)
+                    raise ValueError("The browser file stream was interrupted. Retry from its source page.") from None
+                _stop_check(stop)
+                if not isinstance(block, bytes) or len(block) > requested:
+                    raise ValueError("The browser file stream returned an invalid data chunk.")
+                if not block:
+                    break
+                if size + len(block) > _MAX_BROWSER_STREAM:
+                    raise ValueError("The browser file stream exceeded the 8 GiB limit.")
+                if total is not None and size + len(block) > total:
+                    raise ValueError("The browser file stream sent more bytes than expected.")
+                limiter.take(len(block))
+                if total is None:
+                    _check_disk_space(work.parent, len(block))
+                output.write(block)
+                size += len(block)
+                reporter.add(len(block))
+        if total is not None and size != total:
+            raise ValueError("The browser file stream ended before the file was complete.")
+        if work.parent != target.parent:
+            _check_disk_space(target.parent, size)
+        result = _publish(target, work, state, size, stop, options.before_publish,
+                          auto_rename=options.auto_rename_on_collision)
+        state = None
+        reporter.finish(size)
+        return result
+    except BaseException as error:
+        if state is not None:
+            _save_state(work, state)
+        # This source cannot be replayed; queue retry must not turn a disk error into another fetch.
+        if started and isinstance(error, OSError):
+            raise ValueError("The browser file could not be saved. Check the destination and retry from its source page.") from None
+        raise
+    finally:
+        try:
+            source.close()
+        except Exception:
+            pass
+        if limiter is not None:
+            limiter.flush()
+
+
 def run_download(url: str, target: str | Path, options: DownloadOptions,
                  stop: threading.Event, progress: Callable[[int, int | None], None]) -> Path:
     """Download HTTP(S) or passive FTP; pause by setting ``stop``.
@@ -1941,6 +2058,8 @@ def run_download(url: str, target: str | Path, options: DownloadOptions,
     across origins. Existing files are never overwritten. A zero bandwidth cap
     means unlimited; limits are shared by all segments of this download.
     """
+    if options.browser_stream is not None:
+        return _run_browser_download(target, options, stop, progress)
     if not isinstance(url, str):
         raise ValueError("Enter a download URL.")
     url = url.strip()

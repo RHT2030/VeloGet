@@ -5,11 +5,19 @@ After installation and pairing, **automatic download handoff** is on by default 
 
 VeloGet leaves new downloads in the browser while the browser flags a suspicious filename or has a security scan pending. A cleared ISO or installer still requires confirmation in VeloGet.
 
+## Strict handoff in 2.0.3
+
+Keep VeloGet running, connected and paired. Each intercepted transfer requires a decision in VeloGet before it starts. The desktop progress window opens when you choose **Start Download**. **Download Later** puts the file in the queue. **Cancel** stops the browser transfer as well.
+
+If the app cannot verify the download, the extension shows **Download needs attention**. Retry when available or cancel. Closing the tab or letting it expire after two minutes cancels the held download. Some sites generate files only within a browser tab. VeloGet cannot reconstruct a browser-only file from its URL. Browser security checks, other extensions, private windows, explicit exclusions and downloads completed before capture can prevent handoff. An offline desktop app leaves downloads to the browser.
+
 ## Google Drive and duplicate downloads
 
 After upgrading, reload the extension from the installed folder and check that automatic handoff is enabled. Start a download using Drive's **Download** button. For eligible direct files, VeloGet opens **Download File Info** even when automatic start is enabled. If the file is already listed or saved, choose **Skip** or explicitly allow another copy.
 
-For a supported Drive download that only your browser can access, VeloGet can open a separate choice tab. Choose **Continue in browser** or **Cancel download**. Closing that tab or waiting two minutes resumes the browser download. Cookie forwarding is optional and remains off unless you enable it. Private browsing, exclusions, unsafe files and downloads still under browser security review are excluded. An unpaired or unreachable desktop app cannot take over a direct download.
+For a restricted file, **Connect Google Drive** asks for permission on the Google Drive download host once. This connection is optional. Chrome authenticates the request using your existing session. VeloGet receives the file in chunks and saves it after you choose **Start Download**. The connection does not send cookies to the desktop app. Keep the transfer tab open until it finishes. Your next supported private file uses that permission automatically.
+
+This option requires an HTTPS download link on `drive.usercontent.google.com`, an active Google session and a file up to 8 GiB. If interrupted, start a fresh download in Drive. A one-time POST, a browser-only blob or a Google security warning may still prevent transfer. The separate general cookie forwarding option is unnecessary for this connection and remains off by default.
 
 ## Video & subtitle picker
 

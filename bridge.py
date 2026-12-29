@@ -16,13 +16,14 @@ from typing import Callable
 from urllib.error import HTTPError
 from urllib.parse import urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
+from drive_stream import DriveSessions
 
 
 MAX_BODY = 65_536
 MAX_URLS = 100
 MAX_URL_LENGTH = 8_192
 TOKEN_HEADER = "X-Wayline-Token"
-_ENDPOINTS = {"/v1/urls", "/v1/takeover", "/v1/ping", "/v1/pair", "/v1/status"}
+_ENDPOINTS = {"/v1/urls", "/v1/takeover", "/v1/ping", "/v1/pair", "/v1/status", "/v1/drive"}
 _PREPARE_TIMEOUT = 20
 _LEASE_TIMEOUT = 120
 _BROWSER_CANCELLED_TTL = 600.0
@@ -288,6 +289,8 @@ class BrowserBridge:
                  verify_takeover: Callable[..., bool] | None = None,
                  on_activate: Callable[[str], None] | None = None,
                  on_claimed_ack: Callable[[str], None] | None = None,
+                 on_blocked: Callable[[], None] | None = None,
+                 on_drive: Callable | None = None,
                  status_provider: Callable[[], dict] | None = None):
         if (
             not isinstance(token, str)
@@ -299,7 +302,7 @@ class BrowserBridge:
             raise TypeError("on_url must be callable.")
         if any(callback is not None and not callable(callback) for callback in
                (on_takeover, on_abandon, on_url_context, verify_takeover, on_activate,
-                on_claimed_ack, status_provider)):
+                on_claimed_ack, on_blocked, on_drive, status_provider)):
             raise TypeError("Bridge callbacks must be callable.")
         if not isinstance(port, int) or isinstance(port, bool) or not 0 <= port <= 65535:
             raise ValueError("Invalid bridge port.")
@@ -312,6 +315,8 @@ class BrowserBridge:
         self._verify_takeover = verify_takeover
         self._on_activate = on_activate
         self._on_claimed_ack = on_claimed_ack
+        self._on_blocked = on_blocked
+        self._drive = DriveSessions(on_drive)
         self._status_provider = status_provider
         self._probe_slots = threading.BoundedSemaphore(6)
         self._takeovers: dict[str, _Takeover] = {}
@@ -470,11 +475,20 @@ class BrowserBridge:
 
     def _takeover_request(self, data: dict) -> tuple[int, dict]:
         operation = data.get("op")
+        if operation == "blocked":
+            # No browser-provided URL, filename or error goes into desktop
+            # notifications. The extension owns the paused transfer and retry UI.
+            if self._on_blocked is not None:
+                self._on_blocked()
+            return 200, {"state": "blocked"}
         if operation == "prepare":
             url = _validated_url(data.get("url"))
             filename = data.get("filename")
             raw_expected = data.get("bytes")
             confirm = data.get("confirm", False)
+            strict = data.get("strict", False)
+            if type(strict) is not bool:
+                raise ValueError("Invalid handoff preference.")
             capture_all = data.get("captureAll", False)
             mode = data.get("mode")
             if mode not in (None, "exclusive"):
@@ -496,7 +510,7 @@ class BrowserBridge:
             else:
                 raise ValueError("Invalid download size.")
             drive = _drive_transfer(url)
-            confirm = confirm or drive or _requires_confirm(filename, data.get("customSuffix"))
+            confirm = strict or confirm or drive or _requires_confirm(filename, data.get("customSuffix"))
             raw_referer = data.get("referer")
             referer = ""
             if isinstance(raw_referer, str) and raw_referer.strip():
@@ -507,7 +521,7 @@ class BrowserBridge:
             user_agent = _clean_ascii_header(data.get("userAgent"), 512)
             cookies = _clean_ascii_header(data.get("cookies"), 16_384)
 
-            if exclusive or drive:
+            if exclusive or drive or strict:
                 if self._verify_takeover is None or (exclusive and (
                         self._on_activate is None or self._on_abandon is None)):
                     return 503, {"error": "Exclusive handoff is unavailable."}
@@ -703,7 +717,7 @@ class BrowserBridge:
                             {
                                 "ok": True,
                                 "token": owner._token,
-                                "version": "2.0.2",
+                                "version": "2.0.3",
                                 "port": owner.port,
                                 "takeover": owner._on_takeover is not None,
                             },
@@ -727,7 +741,7 @@ class BrowserBridge:
                                 self.rfile.read(int(lengths[0]))
                             except OSError:
                                 pass
-                        self._reply(200, {"ok": True, "version": "2.0.2", "takeover": owner._on_takeover is not None}, cors=True)
+                        self._reply(200, {"ok": True, "version": "2.0.3", "takeover": owner._on_takeover is not None}, cors=True)
                         return
                     if self.path == "/v1/status":
                         lengths = self.headers.get_all("Content-Length", [])
@@ -750,7 +764,7 @@ class BrowserBridge:
                         length = int(lengths[0])
                     except ValueError:
                         length = -1
-                    if not 1 <= length <= MAX_BODY:
+                    if not 1 <= length <= (400_000 if self.path == '/v1/drive' else MAX_BODY):
                         self._reply(413, {"error": "Browser handoff is too large."}, cors=True)
                         return
                     if self.headers.get_content_type() != "application/json":
@@ -763,6 +777,10 @@ class BrowserBridge:
                         data = json.loads(raw.decode("utf-8"))
                         if not isinstance(data, dict):
                             raise ValueError("Supply a JSON object.")
+                        if self.path == "/v1/drive":
+                            status, payload = owner._drive.handle(data, self.headers.get("Origin"))
+                            self._reply(status, payload, cors=True)
+                            return
                         if self.path == "/v1/takeover":
                             status, payload = owner._takeover_request(data)
                             self._reply(status, payload, cors=True)
@@ -794,6 +812,7 @@ class BrowserBridge:
             class Server(_LoopbackServer):
                 def service_actions(self):
                     owner._sweep_takeovers()
+                    owner._drive.sweep()
 
             server = Server(("127.0.0.1", self.port), Handler)
             self.port = server.server_address[1]
@@ -806,6 +825,7 @@ class BrowserBridge:
 
     def close(self):
         with self._lock:
+            self._drive.sweep(shutdown=True)
             server, thread = self._server, self._thread
             self._server = self._thread = None
             with self._takeover_lock:

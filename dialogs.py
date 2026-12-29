@@ -595,7 +595,7 @@ class BrowserDownloadDialog(QDialog):
 
     def __init__(self, settings, url: str, *, filename: str = '', expected_bytes: int | None = None,
                  page_url: str = '', queues: list[str] | None = None, default_queue: str = 'Browser',
-                 is_takeover: bool = False, tones_fn=None, duplicate_check=None, parent=None):
+                 is_takeover: bool = False, tones_fn=None, duplicate_check=None, drive_session=False, parent=None):
         super().__init__(parent)
         self.settings = settings
         self.url = url
@@ -734,8 +734,15 @@ class BrowserDownloadDialog(QDialog):
         self.schedule_check.toggled.connect(lambda checked: form.setRowVisible(self.scheduled, checked))
         body.addLayout(form)
 
-        self.dont_ask = QCheckBox('Start future browser downloads automatically without asking')
-        body.addWidget(self.dont_ask)
+        self.dont_ask = QCheckBox('Start links sent with Send link without asking next time')
+        if drive_session:
+            self.schedule_check.hide()
+            body.addWidget(_label('Private Drive file. Keep the VeloGet browser tab open until the transfer ends. '
+                                  'To restart an interrupted transfer, download again from Drive.', 'hint', wrap=True))
+        elif is_takeover:
+            body.addWidget(_label('VeloGet is handling this download. Cancel stops it in both apps.', 'hint', wrap=True))
+        else:
+            body.addWidget(self.dont_ask)
 
         self.status = _label('', 'banner', wrap=True)
         self.status.hide()
@@ -751,6 +758,7 @@ class BrowserDownloadDialog(QDialog):
         actions.addWidget(self.cancel_btn)
         actions.addStretch(1)
         self.later_btn = QPushButton('Download Later')
+        self.later_btn.setHidden(drive_session)
         self.later_btn.setAutoDefault(False)
         self.later_btn.clicked.connect(lambda: self._submit('later'))
         actions.addWidget(self.later_btn)
@@ -1096,7 +1104,7 @@ class SettingsDialog(QDialog):
         _section(transfers, 'Save and start', 'Choose the default destination and how new downloads open.')
         self.folder, picker = _folder_picker(self, settings.folder)
         _field(transfers, 'Default &folder', self.folder, picker)
-        self.show_transfer_window = QCheckBox('Open a transfer window when starting one download')
+        self.show_transfer_window = QCheckBox('Show progress for single downloads added in VeloGet')
         self.show_transfer_window.setChecked(getattr(settings, 'show_transfer_window', True))
         transfers.addRow(self.show_transfer_window)
         self.show_completion = QCheckBox('Show the completion window when &downloads finish')
@@ -1227,7 +1235,8 @@ class SettingsDialog(QDialog):
         self.bridge_enabled = QCheckBox('Enable the local &browser connection')
         self.bridge_enabled.setChecked(settings.bridge_enabled)
         integration.addRow(self.bridge_enabled)
-        self.confirm_browser_downloads = QCheckBox('Ask before starting &browser downloads (Download File Info popup)')
+        integration.addRow(_label('Captured downloads always open Download File Info before they start.', 'hint', wrap=True))
+        self.confirm_browser_downloads = QCheckBox('Also ask before starting a single link sent with &Send link')
         self.confirm_browser_downloads.setChecked(getattr(settings, 'confirm_browser_downloads', True))
         integration.addRow(self.confirm_browser_downloads)
         integration.addRow(_label('Enter the same token in the VeloGet browser extension. Local port 8769.', 'hint', wrap=True))

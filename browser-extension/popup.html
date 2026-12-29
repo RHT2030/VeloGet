@@ -28,7 +28,8 @@
     <div id="automatic-settings" class="card" hidden>
       <button id="automatic" type="button" disabled>Enable automatic handoff</button>
       <label class="inline"><input id="capture-all" type="checkbox"> Capture all non-webpage downloads (ISOs, subtitles, archives, media, docs…)</label>
-      <label class="inline"><input id="confirm-automatic" type="checkbox"> Always ask in VeloGet before starting</label>
+      <label class="inline"><input id="confirm-automatic" type="checkbox"> Ask in VeloGet before every download</label>
+      <p class="hint">Strict handoff is on by default. Downloads that VeloGet cannot accept stay paused for retry or cancel.</p>
       <label class="inline"><input id="include-cookies" type="checkbox"> Forward browser cookies for logged-in downloads (RAM-only)</label>
     </div>
     <section id="results" hidden aria-label="File links">

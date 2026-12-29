@@ -206,6 +206,7 @@ class Job:
     source_refreshed: bool = False
     browser_handoff: str = ''
     browser_source: bool = False
+    drive_session: bool = False
 
     @property
     def name(self):
@@ -351,6 +352,7 @@ class Manager:
         self._workers = {}
         self._credentials = {}
         self._headers: dict[str, dict[str, str]] = {}
+        self._drive_streams = {}
         self.speeds = {}
         self._dirty = False
         self._last_save = 0.0
@@ -587,6 +589,8 @@ class Manager:
             raise ValueError('Choose the same kind of source, either a playlist or a direct file.')
         self._credentials.pop(job.id, None)
         self._headers.pop(job.id, None)
+        self._release_drive(job)
+        job.drive_session = False
         with self._progress_lock:
             self._segments.pop(job.id, None)
             self._metadata.pop(job.id, None)
@@ -611,6 +615,8 @@ class Manager:
             return
         self._credentials.pop(job.id, None)
         self._headers.pop(job.id, None)
+        self._release_drive(job)
+        job.drive_session = False
         clean_page = sanitize_source_page(source_page)
         if clean_page:
             job.source_page = clean_page
@@ -678,9 +684,11 @@ class Manager:
     def add(self, urls, *, folder='', name='', category='', queue='Main', hold=False, due=None,
             username='', password='', expected_bytes=None, source_page='', request_headers=None,
             allow_duplicates=False, browser_source=False, _save=True, _handoff=None, _batch=None,
-            _check_target=True):
+            _check_target=True, browser_stream=None):
         batch = _batch or _BatchTargets(self.jobs.values())
         plans = self._addition_plans(urls, folder, name, category, batch)
+        if browser_stream is not None and (len(plans) != 1 or not is_drive_download(plans[0][1]) or hold or due):
+            raise ValueError('Choose one Drive file to download now.')
         if expected_bytes is not None and (type(expected_bytes) is not int or expected_bytes <= 0 or len(plans) != 1):
             raise ValueError('A browser handoff requires one file with a known size.')
         if not allow_duplicates:
@@ -707,10 +715,13 @@ class Manager:
             job = Job(job_id, url, str(target), job_category,
                       queue.strip() or 'Main', AWAITING_BROWSER if _handoff else status,
                       due=due if status == 'Scheduled' else None, browser_handoff=handoff_choice,
-                      browser_source=bool(browser_source or _handoff),
+                      browser_source=bool(browser_source or _handoff or browser_stream is not None),
+                      drive_session=browser_stream is not None,
                       expected_bytes=expected_bytes, partial_folder=self.settings.partial_folder,
                       source_page=clean_page)
             self.jobs[job.id] = job
+            if browser_stream is not None:
+                self._drive_streams[job.id] = browser_stream
             batch.remember(job)
             if username:
                 self._credentials[job.id] = (username, password)
@@ -802,6 +813,11 @@ class Manager:
         else:
             self._credentials.pop(job.id, None)
 
+    def _release_drive(self, job):
+        stream = self._drive_streams.pop(job.id, None)
+        if stream is not None:
+            stream.close()
+
     def pause(self, selected):
         for job in selected:
             worker = self._workers.get(job.id)
@@ -812,6 +828,7 @@ class Manager:
                 worker.action = 'pause'
                 worker.stop.set()
             elif job.status in {'Queued', 'Scheduled', 'Held'}:
+                self._release_drive(job)
                 job.status, job.due, job.retry_at = 'Paused', None, None
         self.changed()
 
@@ -892,6 +909,7 @@ class Manager:
                 job.window_paused = False
                 worker.stop.set()
             else:
+                self._release_drive(job)
                 self._cancel(job)
                 self._credentials.pop(job.id, None)
                 self._headers.pop(job.id, None)
@@ -912,6 +930,7 @@ class Manager:
             if job.status in ACTIVE:
                 continue
             if job.status != 'Completed':
+                self._release_drive(job)
                 self._cancel(job)
                 if job.status == 'Failed':
                     continue
@@ -933,6 +952,7 @@ class Manager:
                 if worker is not None and worker.refresh:
                     errors.append(f'{job.name}: refresh is currently running; wait for it to finish.')
                 continue
+            self._release_drive(job)
             if job.status == 'Completed':
                 target = Path(job.target)
                 try:
@@ -1056,6 +1076,12 @@ class Manager:
         }
 
     def _start(self, job, *, refresh=False):
+        drive_stream = self._drive_streams.pop(job.id, None)
+        if job.drive_session and drive_stream is None:
+            job.status = 'Failed'
+            job.error = 'This private session has ended. Start a new download from Google Drive.'
+            self._dirty = True
+            return
         if not refresh:
             target_path = Path(job.target)
             if ((target_path.exists() or target_path.is_symlink() or target_path.is_junction())
@@ -1103,6 +1129,7 @@ class Manager:
                                   partial_folder=job.partial_folder,
                                   on_segments=on_segments, on_metadata=on_metadata,
                                   allow_refreshed_source=bool(job.source_refreshed), direct_source=direct_source,
+                                  browser_stream=drive_stream,
                                   referer=headers.get('referer', '') or job.source_page,
                                   user_agent=headers.get('user_agent', ''),
                                   cookies=headers.get('cookies', ''),
@@ -1134,7 +1161,8 @@ class Manager:
             except Exception as exc:
                 logging.getLogger(__name__).debug('Transfer failed', exc_info=True)
                 message = re.sub(r'[\r\n]+', ' ', str(exc)).strip()[:400]
-                self._events.put((job.id, 'Failed', message or type(exc).__name__, _retryable(exc)))
+                self._events.put((job.id, 'Failed', message or type(exc).__name__,
+                                  drive_stream is None and _retryable(exc)))
             else:
                 self._events.put((job.id, 'Completed', '', False, str(published_path or job.target)))
 
@@ -1183,7 +1211,7 @@ class Manager:
                 rule = self.settings.queue_schedules.get(job.queue)
                 if (rule is None or not rule.sync_minutes or self.queue_held(job.queue)
                         or occupied[job.queue] >= limits[job.queue] or job.id in self._workers
-                        or job.status != 'Completed' or now < job.sync_checked + rule.sync_minutes * 60
+                        or job.drive_session or job.status != 'Completed' or now < job.sync_checked + rule.sync_minutes * 60
                         or urlsplit(job.url).scheme not in {'https', 'http'} or is_hls(job.url)):
                     continue
                 self._start(job, refresh=True)
@@ -1333,6 +1361,9 @@ class Manager:
         return bool(self._workers)
 
     def close(self):
+        for stream in self._drive_streams.values():
+            stream.close()
+        self._drive_streams.clear()
         self._save_stop.set()
         self._save_event.set()
         if self._save_thread is not None and self._save_thread.is_alive():

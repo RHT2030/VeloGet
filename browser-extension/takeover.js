@@ -2,7 +2,7 @@
 
 (() => {
   const {
-    api, autoPair, cleanUrl, exclusionMatch, filenameSuffix, defaultSuffixes, subtitleSuffixes,
+    api, autoPair, cleanUrl, driveRelaySource, driveRelayPermission, exclusionMatch, filenameSuffix, defaultSuffixes, subtitleSuffixes,
     diskAndInstallerSuffixes, unsafeSuffixes, suffixRule, request, settings, recordDiagnostic,
   } = globalThis.wayline;
   const firefox = Boolean(api.runtime.getManifest().browser_specific_settings?.gecko);
@@ -37,7 +37,7 @@
   const key = id => `${prefix}${id}`;
   const pending = async id => (await api.storage.local.get(key(id)))[key(id)];
   const save = (id, track) => api.storage.local.set({[key(id)]: track});
-  const desktop = (payload, config) => request("/v1/takeover", payload, config, payload.op === "prepare" ? 7500 : 4000);
+  const desktop = (payload, config) => request("/v1/takeover", payload, config, payload.op === "prepare" ? 18_000 : 4000);
   const operate = (op, track, config) => desktop({op, receipt: track.receipt,
     ...(track.exclusive ? {mode: "exclusive"} : {})}, config);
   const bestEffort = (op, track, config) => operate(op, track, config).catch(() => {});
@@ -119,38 +119,38 @@
 
   function captureSuffix(item, config) {
     const name = basename(item);
-    if (!name || isBlockedSuffix(name)) return null;
+    if (!name) return null;
+    if (isBlockedSuffix(name)) return config.strict ? "" : null;
     const matched = filenameSuffix(name, config.captureSuffixes);
-    if (firefox && matched === "bin") return null;
+    if (firefox && !config.strict && matched === "bin") return null;
     if (matched) return matched;
     if (config.captureAll) {
       const leaf = suffixRule(leafSuffix(name));
-      if (firefox && leaf === "bin") return null;
+      if (firefox && !config.strict && leaf === "bin") return null;
       return leaf || "";
     }
     return null;
   }
 
-  function candidate(item, config) {
+  function candidate(item, config, retrying = false) {
     const start = Date.parse(item?.startTime);
-    if (!Number.isFinite(start) || start < Math.max(Date.now() - candidateAge, config.automaticSince) ||
+    if (!Number.isFinite(start) || (!retrying && start < Math.max(Date.now() - candidateAge, config.automaticSince)) ||
         item.incognito || item.byExtensionId || item.state !== "in_progress" || item.paused || item.error ||
-        (firefox && (item.bytesReceived <= 0 || (item.cookieStoreId && item.cookieStoreId !== "firefox-default"))) ||
+        (firefox && item.cookieStoreId && item.cookieStoreId !== "firefox-default") ||
         !eligibleAtStart.has(item.danger) || !item.filename || excluded(item, config) ||
-        /^(?:text\/html|application\/xhtml\+xml)\b/i.test(item.mime || "")) return null;
+        (!config.strict && /^(?:text\/html|application\/xhtml\+xml)\b/i.test(item.mime || ""))) return null;
     const hasBytes = Number.isSafeInteger(item.totalBytes) && item.totalBytes > 0;
-    if (firefox && hasBytes && item.bytesReceived >= item.totalBytes) return null;
     const url = cleanUrl(item.finalUrl || item.url) || cleanUrl(item.url) ||
-      (driveBlob(item.finalUrl) ? item.finalUrl : driveBlob(item.url) ? item.url : null);
+      ((config.strict && /^(?:blob:|data:)/.test(item.finalUrl || item.url) || driveBlob(item.finalUrl || item.url)) ? item.finalUrl || item.url : null);
     if (!url) return null;
     const filename = basename(item);
     if (!filename || [...filename].length > 180 || /[<>:"|?*\x00-\x1f\x7f]/.test(filename) ||
-        /\.m3u8?$/i.test(filename) || /\.m3u8?$/i.test(new URL(url).pathname)) return null;
+        (!config.strict && (/\.m3u8?$/i.test(filename) || /\.m3u8?$/i.test(new URL(url).pathname)))) return null;
     const suffix = captureSuffix(item, config);
     if (suffix === null) return null;
     const referer = cleanUrl(item.referrer || "");
     const userAgent = globalThis.navigator?.userAgent || "";
-    const forceConfirm = Boolean(config.confirmAutomatic || driveDownload(item.url) || driveDownload(url) ||
+    const forceConfirm = Boolean(config.strict || config.confirmAutomatic || driveDownload(item.url) || driveDownload(url) ||
       (suffix && diskAndInstallerSuffixes.has(suffix)));
     return {
       url,
@@ -159,15 +159,17 @@
       ...(config.captureAll ? {captureAll: true} : {}),
       ...(suffix && !defaultSuffixes.includes(suffix) ? {customSuffix: suffix} : {}),
       ...(forceConfirm ? {confirm: true} : {}),
+      ...(config.strict ? {strict: true} : {}),
       ...(referer ? {referer} : {}),
       ...(userAgent ? {userAgent} : {}),
       _suffix: suffix,
-      _browserOnly: driveBlob(url),
+      _browserOnly: !cleanUrl(url) || (config.strict && (isBlockedSuffix(filename) || /\.m3u8?$/i.test(filename) ||
+        /^(?:text\/html|application\/xhtml\+xml)\b/i.test(item.mime || ""))),
     };
   }
 
   function ownsPause(item, track) {
-    return item?.startTime === track.startTime && item.paused === true && item.canResume === true;
+    return item?.startTime === track.startTime && item.paused === true && item.state !== "complete";
   }
 
   function canFinish(item, track, config) {
@@ -212,7 +214,7 @@
       item = api.downloads ? await browserItem(id, track) : null;
       if (!item || item.startTime !== track.startTime) {
         stopped = true;
-      } else if (item.state === "in_progress") {
+      } else if (item.state === "in_progress" || ownsPause(item, track)) {
         try {
           await api.downloads.cancel(item.id);
           stopped = true;
@@ -274,6 +276,24 @@
   }
 
   async function release(id, track, config) {
+    if (config.strict && !stopping && config.automatic && await api.permissions.contains(access)) {
+      const item = await browserItem(id, track).catch(() => null);
+      if (ownsPause(item, track) && !excluded(item, config) && allowedDanger.has(item.danger)) {
+        try {
+          await request("/v1/ping", {}, config, 2000);
+          if (track.receipt) await bestEffort("abandon", track, config);
+          track.receipt = "";
+          await browserChoice(id, track, "VeloGet could not verify or accept this download. Retry or cancel.");
+          return;
+        } catch (error) {
+          // A reachable but unauthorized bridge also needs a visible reconnect choice.
+          if (error?.status === 401 || error?.status === 403) {
+            await browserChoice(id, track, "Reconnect VeloGet to retry this download.");
+            return;
+          }
+        }
+      }
+    }
     // Persist the decision so recovery can never cancel after a fallback starts.
     if (track.phase !== "releasing") {
       track.phase = "releasing";
@@ -415,7 +435,12 @@
 
   async function reconcile(id, track, config) {
     if (track.phase === "browser-choice") {
-      if (stopping || !config.automatic || Date.now() >= track.deadline || !await api.permissions.contains(access)) {
+      if (config.strict && Date.now() >= track.deadline && !stopping && config.automatic) {
+        const item = await browserItem(id, track);
+        if (ownsPause(item, track)) await api.downloads.cancel(item.id);
+        await forget(id);
+        if (track.receipt) await bestEffort("abandon", track, config);
+      } else if (stopping || !config.automatic || Date.now() >= track.deadline || !await api.permissions.contains(access)) {
         await release(id, track, config);
       }
       return;
@@ -455,12 +480,33 @@
     }
   }
 
-  async function browserChoice(id, track) {
+  async function browserChoice(id, track, reason = "This download needs browser session data that VeloGet cannot access.") {
     track.phase = "browser-choice";
+    track.reason = reason;
     track.browserPrompt = crypto.randomUUID();
     track.deadline = Date.now() + 2 * 60_000;
     await save(id, track);
-    const tab = await api.tabs.create({url: `${api.runtime.getURL("fallback.html")}#${id}/${track.browserPrompt}`});
+    const config = await settings();
+    const item = await browserItem(id, track).catch(() => null);
+    const drive = config.strict && ownsPause(item, track) &&
+      (driveRelaySource(item.finalUrl) || driveRelaySource(item.url));
+    const consent = (await api.storage.local.get("driveRelayConsent")).driveRelayConsent === true;
+    const automaticDrive = Boolean(drive && consent && await api.permissions.contains(driveRelayPermission));
+    if (config.strict && !automaticDrive) {
+      await desktop({op: "blocked", filename: track.filename, reason, strict: true}, config).catch(() => {});
+    }
+    let tab;
+    try {
+      tab = await api.tabs.create({url: `${api.runtime.getURL("fallback.html")}#${id}/${track.browserPrompt}`,
+        ...(automaticDrive ? {active: false} : {})});
+    } catch (error) {
+      if (!config.strict) throw error;
+      const item = await browserItem(id, track);
+      if (ownsPause(item, track)) await api.downloads.cancel(item.id);
+      await forget(id);
+      if (track.receipt) await bestEffort("abandon", track, config);
+      return;
+    }
     if (Number.isInteger(tab?.id)) {
       track.promptTab = tab.id;
       await save(id, track);
@@ -473,9 +519,53 @@
     serial(message.id, async () => {
       const track = await pending(message.id);
       if (track?.phase !== "browser-choice" || track.browserPrompt !== message.prompt) return {ok: false};
-      if (message.choice === "info") return {ok: true, filename: track.filename};
       const config = await settings();
-      if (message.choice === "browser") await release(message.id, track, config);
+      const item = await browserItem(message.id, track);
+      const drive = config.strict && ownsPause(item, track) && !excluded(item, config) && allowedDanger.has(item.danger) &&
+        (driveRelaySource(item.finalUrl) || driveRelaySource(item.url));
+      if (message.choice === "info") {
+        const consent = (await api.storage.local.get("driveRelayConsent")).driveRelayConsent === true;
+        return {ok: true, filename: track.filename, reason: track.reason, strict: config.strict,
+          retryable: track.retryable !== false, driveEligible: Boolean(drive),
+          autoDrive: Boolean(drive && consent && await api.permissions.contains(driveRelayPermission))};
+      }
+      if (message.choice === "drive") {
+        if (!drive || !config.automatic || stopping || !await api.permissions.contains(driveRelayPermission)) return {ok: false};
+        const consent = (await api.storage.local.get("driveRelayConsent")).driveRelayConsent === true;
+        if (!consent && message.connect !== true) return {ok: false};
+        if (message.connect === true) await api.storage.local.set({driveRelayConsent: true});
+        const opened = await request("/v1/drive", {op: "open", url: drive.sanitized,
+          filename: track.filename, bytes: track.bytes}, config);
+        if (!/^[0-9a-f]{32}$/.test(opened.receipt) || !["pending", "ready"].includes(opened.state)) {
+          return {ok: false};
+        }
+        try {
+          const current = await browserItem(message.id, track);
+          const currentConfig = await settings();
+          if (Number.isInteger(sender.tab?.id) && api.tabs.get) await api.tabs.get(sender.tab.id);
+          if (!ownsPause(current, track) || !currentConfig.automatic || excluded(current, currentConfig) ||
+              !allowedDanger.has(current.danger)) throw new Error("The browser download changed. Retry from Drive.");
+          await api.downloads.cancel(current.id);
+          const cancelled = await browserItem(message.id, track);
+          if (cancelled?.state === "complete" || (cancelled && !cancelledByBrowser(cancelled, track))) {
+            throw new Error("The browser transfer could not be stopped safely.");
+          }
+          await forget(message.id);
+          if (track.receipt) await bestEffort("abandon", track, config);
+          return {ok: true, receipt: opened.receipt, url: drive.url, sanitized: drive.sanitized,
+            filename: track.filename, bytes: track.bytes};
+        } catch (error) {
+          await request("/v1/drive", {op: "abort", receipt: opened.receipt}, config).catch(() => {});
+          return {ok: false, error: error.message};
+        }
+      }
+      if (message.choice === "retry") {
+        if (track.retryable === false) return {ok: false};
+        const paired = await autoPair({port: config.port, force: true});
+        if (track.receipt) await bestEffort("abandon", track, config);
+        tried.delete(message.id);
+        await tryTakeover(message.id, paired || config, null, track, true);
+      } else if (message.choice === "browser" && !config.strict) await release(message.id, track, config);
       else if (message.choice === "cancel") {
         const item = await browserItem(message.id, track);
         if (ownsPause(item, track)) await api.downloads.cancel(item.id);
@@ -491,11 +581,19 @@
   api.tabs?.onRemoved?.addListener(tabId => {
     entries().then(ids => Promise.all(ids.map(id => serial(id, async () => {
       const track = await pending(id);
-      if (track?.phase === "browser-choice" && track.promptTab === tabId) await release(id, track, await settings());
+      if (track?.phase === "browser-choice" && track.promptTab === tabId) {
+        const config = await settings();
+        if (config.strict) {
+          const item = await browserItem(id, track);
+          if (ownsPause(item, track)) await api.downloads.cancel(item.id);
+          await forget(id);
+          if (track.receipt) await bestEffort("abandon", track, config);
+        } else await release(id, track, config);
+      }
     })))).catch(() => {});
   });
 
-  async function tryTakeover(id, config, hint = null) {
+  async function tryTakeover(id, config, hint = null, retryTrack = null, repaired = false) {
     if (stopping || !config.automatic || !await api.permissions.contains(access)) return;
     if (!config.token) {
       config = await autoPair(config) || config;
@@ -503,9 +601,10 @@
     }
     const now = Date.now();
     for (const [previous, expires] of tried) if (expires <= now) tried.delete(previous);
-    if (tried.has(id) || tried.size >= 64 || work.size > 8) return;
+    if (tried.has(id) || (!config.strict && (tried.size >= 64 || work.size > 8))) return;
     const initial = await browserItem(id, null, hint);
-    const parsed = candidate(initial, config);
+    const parsed = candidate(retryTrack && ownsPause(initial, retryTrack) ?
+      {...initial, paused: false, state: "in_progress", error: undefined} : initial, config, Boolean(retryTrack));
     if (!parsed) {
       const age = now - Date.parse(initial?.startTime);
       const waitingForMetadata = !initial?.filename || !initial?.danger || (firefox && initial?.bytesReceived <= 0);
@@ -525,7 +624,7 @@
       return;
     }
 
-    const exclusive = !firefox;
+    const exclusive = config.strict || !firefox;
     // Even tiny archives can finish during the bridge roundtrip. Persist recovery
     // first, then pause every Chromium candidate before contacting the desktop.
     const preemptivePause = exclusive || browserOnly;
@@ -537,20 +636,23 @@
         track = {
           receipt: "", startTime: initial.startTime, bytes: payload.bytes,
           filename: payload.filename,
+          retryable: !browserOnly,
           deadline: now + maximumWait, phase: "preparing",
           ...(payload.confirm ? {confirm: true} : {}), exclusive: true,
         };
         await Promise.all([arm(id), save(id, track)]);
         recorded = true;
-        await api.downloads.pause(id);
+        if (!retryTrack || !ownsPause(initial, retryTrack)) await api.downloads.pause(id);
       }
 
       if (browserOnly) {
-        await browserChoice(id, track);
+        if (config.strict) await request("/v1/ping", {}, config, 2000);
+        await browserChoice(id, track, "This browser-only or active-content download cannot be replayed safely in VeloGet. Cancel it and use a direct HTTP(S) file link instead.");
         return;
       }
 
-      const cookies = await collectCookies(payload.url, initial, config);
+      const cookies = driveDownload(payload.url) || driveDownload(initial.url) ? "" :
+        await collectCookies(payload.url, initial, config);
       if (cookies) payload.cookies = cookies;
 
       const prepared = await desktop({op: "prepare", ...payload, ...(exclusive ? {mode: "exclusive"} : {})}, config);
@@ -593,7 +695,7 @@
         !stopping && currentConfig.automatic && hasPerm &&
         currentConfig.token === config.token && currentConfig.port === config.port &&
         current?.startTime === initial.startTime &&
-        (preemptivePause ? (current?.paused && current?.canResume &&
+        (preemptivePause ? (ownsPause(current, track) &&
           !excluded(current, currentConfig) && captureSuffix(current, currentConfig) !== null &&
           !bypassed) :
           (fresh && fresh.url === payload.url && fresh.filename === payload.filename &&
@@ -616,7 +718,14 @@
       await reconcile(id, track, config);
     } catch (error) {
       await recordDiagnostic({filename: payload.filename, url: payload.url, outcome: "skipped", reason: error?.message || "Kept in browser"});
-      if (error?.status === 409 && (driveDownload(initial.url) || driveDownload(payload.url))) {
+      if (!repaired && (error?.status === 401 || error?.status === 403)) {
+        const paired = await autoPair({port: config.port, force: true});
+        if (paired?.token && paired.token !== config.token) {
+          tried.delete(id);
+          return await tryTakeover(id, paired, hint, track, true);
+        }
+      }
+      if (error?.status === 409 && (config.strict || driveDownload(initial.url) || driveDownload(payload.url))) {
         try {
           if (!recorded) {
             track = {receipt: "", startTime: initial.startTime, bytes: payload.bytes, filename: payload.filename,
@@ -652,6 +761,7 @@
       if (track) await reconcile(id, track, config);
       else if (discover) await tryTakeover(id, config, hint);
       else await api.alarms.clear(key(id));
+      if (!await pending(id) && !discoveryTimers.has(id)) releaseSuggest(id);
     }).catch(() => {});
   }
 
@@ -666,7 +776,7 @@
       pendingSuggests.set(item.id, suggest);
       run(item.id, true, item).finally(() => {
         pending(item.id).then(track => {
-          if (!track) {
+          if (!track && !discoveryTimers.has(item.id)) {
             releaseSuggest(item.id);
             pendingFilenames.delete(item.id);
           }

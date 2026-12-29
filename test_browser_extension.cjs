@@ -18,9 +18,9 @@ function event() {
   }, emit: (...args) => listeners.map(fn => fn(...args))};
 }
 
-function load({automatic, firefox = false, fields = {}, saved = {}, response = {}, permission = true,
+function load({automatic, firefox = false, strict = false, fields = {}, saved = {}, response = {}, permission = true,
   downloadsAvailable = permission, restoredItems, cancelFails = false} = {}) {
-  const state = {token: "fake-token", port: 8769, ...(automatic === undefined ? {} : {automatic}), ...saved};
+  const state = {token: "fake-token", port: 8769, strict, ...(automatic === undefined ? {} : {automatic}), ...saved};
   const session = {};
   const operations = [];
   const requests = [];
@@ -108,9 +108,15 @@ function load({automatic, firefox = false, fields = {}, saved = {}, response = {
       const body = options.body ? JSON.parse(options.body) : {};
       requests.push(body);
       operations.push(body.op || "manual");
+      if (url.endsWith("/v1/drive")) {
+        const result = response.drive?.[body.op] || {open: {receipt, state: "pending"},
+          status: {state: "ready"}, abort: {state: "closed"}}[body.op] || {state: "ready"};
+        if (result instanceof Error) throw result;
+        return {ok: true, json: async () => result};
+      }
       if (response[body.op] instanceof Error) throw response[body.op];
-      const defaults = {prepare: {receipt, ...(!firefox && {mode: "exclusive"})},
-        commit: {state: "queued"}, status: firefox ? {state: "complete", bytes: 100} : {state: "ready"},
+      const defaults = {prepare: {receipt, ...((strict || !firefox) && {mode: "exclusive"}), ...(strict && {confirm: true})},
+        commit: {state: "queued"}, status: firefox && !strict ? {state: "complete", bytes: 100} : {state: "ready"},
         activate: {state: "active"}};
       const result = response[body.op] || defaults[body.op] || (body.urls ? {accepted: 1} : {state: "closed"});
       return {ok: true, json: async () => result};
@@ -153,6 +159,177 @@ async function openPopup(browser) {
   }};
 }
 
+function relayHarness(options = {}) {
+  const browser = load({strict: true});
+  const source = "https://drive.usercontent.google.com/download?id=private_pdf&confirm=session-secret";
+  const payload = options.payload || new Uint8Array(600_000).fill(65);
+  const records = [];
+  const written = [];
+  let ready = false, googleFetches = 0, statusIndex = 0, busy = options.busy ? 1 : 0;
+  browser.api.permissions.contains = async () => options.permission !== false;
+  Object.assign(browser.context, {TextDecoder, Uint8Array,
+    btoa: value => Buffer.from(value, "binary").toString("base64"),
+    setTimeout: (callback, delay) => delay <= 400 ? setImmediate(callback) : 1,
+    clearTimeout: clearImmediate,
+  });
+  browser.context.fetch = async (url, request = {}) => {
+    if (url.startsWith("https://")) {
+      assert.equal(ready, true, "Google must not be fetched until the desktop prompt is accepted");
+      assert.equal(url, source);
+      assert.equal(request.credentials, "include");
+      assert.equal(request.redirect, "error");
+      assert.equal(request.headers, undefined, "Google cookies or credentials must never be copied into headers");
+      googleFetches++;
+      let part = 0;
+      const chunks = options.chunks || [payload];
+      return {status: options.status || 200, url: options.returnedUrl || source, redirected: options.redirected || false,
+        headers: {get: key => key === "content-type" ? options.type || "application/pdf" :
+          key === "content-length" ? options.length === null ? null : String(options.length ?? payload.length) : null},
+        body: {getReader: () => ({read: async () => part < chunks.length ? {value: chunks[part++], done: false} : {done: true},
+          cancel: async () => { records.push({op: "reader-cancel"}); }, releaseLock() {}})}};
+    }
+    assert.equal(request.credentials, "omit");
+    assert.equal(request.headers["X-Wayline-Token"], "fake-token");
+    const body = JSON.parse(request.body);
+    records.push(body);
+    options.onBridge?.(body);
+    let reply = {state: "ready"};
+    if (body.op === "status") {
+      const states = options.states || ["pending", "ready"];
+      reply = {state: states[Math.min(statusIndex++, states.length - 1)]};
+      if (reply.state === "ready") ready = true;
+    }
+    if (body.op === "push") {
+      const bytes = Buffer.from(body.data, "base64");
+      assert.ok(bytes.length <= 256 * 1024);
+      if (busy-- > 0) reply = {state: "busy"};
+      else { assert.equal(body.offset, written.reduce((sum, bytes) => sum + bytes.length, 0)); written.push(bytes); }
+    }
+    if (body.op === "finish") reply = {state: "received"};
+    if (body.op === "abort") reply = {state: "aborted"};
+    return {ok: true, json: async () => reply};
+  };
+  vm.runInContext(extension("drive-relay.js"), browser.context);
+  return {browser, records, written, payload, googleFetches: () => googleFetches,
+    transfer: extras => browser.context.velogetDriveRelay.transfer({url: source, receipt, bytes: options.bytes ?? payload.length,
+      config: {token: "fake-token", port: 8769}, ...extras})};
+}
+
+async function fallbackHarness(options = {}) {
+  const nodes = new Map(), calls = [], events = new Map();
+  const node = id => {
+    if (!nodes.has(id)) nodes.set(id, {id, hidden: false, disabled: true, textContent: "", listeners: new Map(),
+      addEventListener(type, listener) { this.listeners.set(type, listener); }});
+    return nodes.get(id);
+  };
+  const url = "https://drive.usercontent.google.com/download?id=pdf_file&confirm=secret";
+  const opened = {ok: true, receipt, url, sanitized: "https://drive.usercontent.google.com/download?id=pdf_file", bytes: 100, filename: "file.pdf"};
+  const config = {strict: true, automatic: true, token: "fake-token", port: 8769};
+  let transfers = 0;
+  const api = {runtime: {sendMessage: async message => {
+    calls.push(message);
+    if (message.choice === "info") return {ok: true, strict: true, driveEligible: true, retryable: true,
+      filename: "file.pdf", autoDrive: options.automatic === true};
+    if (message.choice === "drive") return options.opening ? await options.opening : opened;
+    return {ok: true};
+  }}, permissions: {contains: async () => options.granted !== false,
+    request: access => { calls.push({permission: access}); return options.permission || Promise.resolve(true); }},
+    storage: {local: {get: async () => ({driveRelayConsent: true})}}};
+  const context = vm.createContext({URL, AbortController, document: {getElementById: node, title: "Download needs attention"},
+    location: {hash: "#42/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"}, window: {close() {}},
+    setTimeout: () => 1, addEventListener: (type, listener) => events.set(type, listener), fetch: async () => ({ok: true}),
+    wayline: {api, settings: async () => config, request: async (path, payload) => { calls.push({path, ...payload}); return {receipt, state: "pending"}; },
+      driveRelayPermission: {origins: ["https://drive.usercontent.google.com/*"]},
+      driveRelaySource: value => value === url ? {sanitized: opened.sanitized} : null},
+    velogetDriveRelay: {transfer: async () => { transfers++; return {bytes: 100}; }}});
+  vm.runInContext(extension("fallback.js"), context);
+  await flush(); await flush();
+  return {context, node, calls, events, opened, transfers: () => transfers,
+    click: async id => { await node(id).listeners.get("click")(); await flush(); await flush(); }};
+}
+
+test("first Drive connection requests only its host from the click; later automatic relay requests no permissions", async () => {
+  const first = await fallbackHarness();
+  assert.equal(first.calls.some(call => call.permission), false);
+  assert.equal(first.transfers(), 0);
+  await first.click("drive");
+  assert.deepEqual(JSON.parse(JSON.stringify(first.calls.find(call => call.permission).permission)),
+    {origins: ["https://drive.usercontent.google.com/*"]});
+  assert.equal(first.transfers(), 1);
+  const automatic = await fallbackHarness({automatic: true});
+  assert.equal(automatic.calls.some(call => call.permission), false);
+  assert.equal(automatic.transfers(), 1);
+  assert.equal(automatic.context.document.title, "VeloGet — Download received");
+  assert.equal(automatic.calls.find(call => call.choice === "drive").connect, false);
+});
+
+test("cancelling while permission or receipt opening is pending never starts a Drive transfer", async () => {
+  let grant;
+  const permission = new Promise(resolve => { grant = resolve; });
+  const waiting = await fallbackHarness({permission});
+  await waiting.click("drive");
+  await waiting.click("cancel");
+  grant(true);
+  await flush(); await flush();
+  assert.equal(waiting.calls.some(call => call.choice === "drive"), false);
+  assert.equal(waiting.transfers(), 0);
+  let finishOpen;
+  const opening = new Promise(resolve => { finishOpen = resolve; });
+  const pending = await fallbackHarness({opening});
+  await pending.click("drive");
+  await pending.click("cancel");
+  finishOpen(pending.opened);
+  await flush(); await flush();
+  assert.equal(pending.transfers(), 0);
+  assert.ok(pending.calls.some(call => call.op === "abort"));
+});
+
+test("Drive relay waits for desktop acceptance and streams bounded chunks with same-offset busy retries", async () => {
+  const harness = relayHarness({busy: true});
+  const result = await harness.transfer();
+  assert.equal(result.bytes, harness.payload.length);
+  assert.equal(harness.googleFetches(), 1);
+  assert.deepEqual(Buffer.concat(harness.written), Buffer.from(harness.payload));
+  const pushes = harness.records.filter(body => body.op === "push");
+  assert.deepEqual(pushes[0], pushes[1]);
+  assert.equal(harness.records.at(-1).op, "finish");
+  assert.equal(harness.records.at(-1).offset, harness.payload.length);
+  assert.equal(harness.records.some(body => body.op === "abort"), false);
+  assert.equal(JSON.stringify(harness.records).includes("session-secret"), false);
+});
+
+test("Drive relay fails closed for cancellation, revoked permission, HTML, redirects, and truncated files", async () => {
+  for (const options of [
+    {states: ["cancelled"]}, {permission: false}, {type: "text/html"},
+    {payload: new TextEncoder().encode("<!doctype html><html>sign in</html>"), type: "application/octet-stream"},
+    {status: 302}, {returnedUrl: "https://example.com/download?id=private_pdf"}, {redirected: true},
+    {bytes: 600_001, length: null},
+  ]) {
+    const harness = relayHarness(options);
+    await assert.rejects(harness.transfer());
+    assert.ok(harness.records.some(body => body.op === "abort"));
+    assert.equal(harness.records.some(body => body.op === "finish"), false);
+    if (options.permission === false || options.states) assert.equal(harness.googleFetches(), 0);
+  }
+});
+
+test("Drive relay cancellation while desktop prompt is pending never fetches Google", async () => {
+  const controller = new AbortController();
+  const harness = relayHarness({states: ["pending"], onBridge: body => { if (body.op === "status") controller.abort(); }});
+  await assert.rejects(harness.transfer({signal: controller.signal}), /cancelled/);
+  assert.equal(harness.googleFetches(), 0);
+  assert.ok(harness.records.some(body => body.op === "abort"));
+});
+
+test("only the Drive endpoint permits a bounded chunk JSON body above the ordinary bridge limit", async () => {
+  const browser = load();
+  const payload = {op: "push", receipt, offset: 0, data: "a".repeat(350_000)};
+  const config = {token: "fake-token", port: 8769};
+  await browser.context.wayline.request("/v1/drive", payload, config);
+  await assert.rejects(browser.context.wayline.request("/v1/takeover", payload, config), /too large/);
+  await assert.rejects(browser.context.wayline.request("/v1/drive", {...payload, data: "a".repeat(400_001)}, config), /too large/);
+});
+
 test("manual sends in both browser manifests with private bridge fetch", async () => {
   for (const firefox of [false, true]) {
     const browser = load({firefox, automatic: false});
@@ -164,6 +341,161 @@ test("manual sends in both browser manifests with private bridge fetch", async (
     assert.equal(result.ok, true);
     assert.deepEqual(browser.requests, [{urls: ["https://example.com/file.zip"]}]);
   }
+});
+
+test("strict defaults migrate old capture and confirmation settings and force exclusive prompts in both browsers", async () => {
+  for (const firefox of [false, true]) {
+    const browser = load({strict: true, firefox, saved: {strict: undefined, captureAll: false, confirmAutomatic: false},
+      fields: {filename: "package.customdata", bytesReceived: 0}});
+    const config = await browser.context.wayline.settings();
+    assert.equal(config.strict, true);
+    assert.equal(config.captureAll, true);
+    assert.equal(config.confirmAutomatic, true);
+    await browser.start();
+    assert.deepEqual(browser.operations, ["pause", "prepare", "commit"]);
+    assert.equal(browser.requests[0].strict, true);
+    assert.equal(browser.requests[0].confirm, true);
+    assert.equal(browser.requests[0].mode, "exclusive");
+    await browser.poll();
+    assert.ok(browser.operations.includes("activate"));
+    assert.equal(browser.operations.includes("resume"), false);
+  }
+});
+
+test("Drive relay validates the exact HTTPS download host and sanitizes all session parameters", () => {
+  const browser = load();
+  const valid = "https://drive.usercontent.google.com/download?id=Ab_123-xyz&export=download&authuser=0&confirm=secret-token";
+  const source = browser.context.wayline.driveRelaySource(valid);
+  assert.equal(source.url, valid);
+  assert.equal(source.sanitized, "https://drive.usercontent.google.com/download?id=Ab_123-xyz");
+  for (const value of ["http://drive.usercontent.google.com/download?id=a",
+    "https://drive.usercontent.google.com.example.com/download?id=a", "https://drive.usercontent.google.com:8443/download?id=a",
+    "https://user:password@drive.usercontent.google.com/download?id=a", "https://drive.google.com/uc?id=a",
+    "https://drive.usercontent.google.com/api/download?id=a", "https://drive.usercontent.google.com/download?id=a&id=b",
+    "https://drive.usercontent.google.com/download?id=", "https://drive.usercontent.google.com/download?id=a%0ab",
+    "blob:https://drive.google.com/opaque"]) assert.equal(browser.context.wayline.driveRelaySource(value), null, value);
+});
+
+test("Drive connection requires an explicit host grant and sends only sanitized metadata before native cancellation", async () => {
+  for (const firefox of [false, true]) {
+    const url = "https://drive.usercontent.google.com/download?id=private_pdf&authuser=0&confirm=secret";
+    const browser = load({strict: true, firefox, fields: {url, finalUrl: url, filename: "private.pdf"},
+      saved: {includeCookies: true}, response: {prepare: Object.assign(new Error("Private"), {status: 409})}});
+    browser.api.cookies = {getAll: async () => { throw new Error("Google cookies must never be read"); }};
+    await browser.start();
+    const source = {id: "test", url: browser.openedTabs[0].url, frameId: 0};
+    const message = {type: "wayline-browser-choice", id: 42, prompt: browser.state[alarmName].browserPrompt};
+    const send = choice => new Promise(resolve => browser.api.runtime.onMessage.emit({...message, ...choice}, source, resolve));
+    const info = await send({choice: "info"});
+    assert.equal(info.driveEligible, true);
+    assert.equal(info.autoDrive, false);
+    assert.deepEqual(browser.permissionCalls, []);
+    assert.equal((await send({choice: "drive"})).ok, false);
+    await browser.api.permissions.request({origins: ["https://drive.usercontent.google.com/*"]});
+    const opened = await send({choice: "drive", connect: true});
+    assert.equal(opened.ok, true);
+    assert.equal(opened.url, url);
+    assert.deepEqual(browser.requests.find(request => request.op === "open"), {op: "open",
+      url: "https://drive.usercontent.google.com/download?id=private_pdf", filename: "private.pdf", bytes: 100});
+    assert.equal(browser.state.driveRelayConsent, true);
+    assert.equal(browser.state[alarmName], undefined);
+    assert.ok(browser.operations.includes("cancel"));
+    assert.equal(browser.operations.includes("resume"), false);
+    assert.equal(JSON.stringify(browser.state).includes("secret"), false);
+    assert.equal(JSON.stringify(browser.session).includes("secret"), false);
+    assert.ok(browser.requests.every(request => !request.cookies));
+  }
+});
+
+test("saved Drive consent auto-opens eligible relay tabs in background without requesting permission again", async () => {
+  for (const granted of [false, true]) {
+    const url = "https://drive.usercontent.google.com/download?id=private_pdf&confirm=secret";
+    const browser = load({strict: true, fields: {url, finalUrl: url}, saved: {driveRelayConsent: true},
+      response: {prepare: Object.assign(new Error("Private"), {status: 409})}});
+    browser.api.permissions.contains = async access => access.origins ? granted : true;
+    await browser.start();
+    assert.equal(browser.openedTabs[0].active, granted ? false : undefined);
+    assert.deepEqual(browser.permissionCalls, []);
+    assert.equal(browser.operations.includes("open"), false, "opening the extension tab must not itself fetch Drive");
+    if (granted) assert.equal(browser.operations.includes("blocked"), false, "automatic Drive relay must not show an attention notification");
+  }
+});
+
+test("strict pauses without requiring canResume and respects explicit opt-outs and exclusions", async () => {
+  const browser = load({strict: true});
+  const pause = browser.api.downloads.pause;
+  browser.api.downloads.pause = async id => { await pause(id); browser.item.canResume = false; };
+  await browser.start();
+  assert.ok(browser.operations.includes("commit"));
+  await browser.poll();
+  assert.ok(browser.operations.includes("activate"));
+  for (const options of [{automatic: false}, {saved: {excludedHosts: ["example.com"]}},
+    {saved: {captureAll: false, captureAllExplicit: true, captureSuffixes: ["pdf"]}}]) {
+    const opted = load({strict: true, ...options});
+    await opted.start();
+    assert.deepEqual(opted.operations, []);
+  }
+});
+
+test("strict unsupported and unverifiable downloads never continue in browser, including prompt expiry", async () => {
+  for (const firefox of [false, true]) for (const fields of [
+    {url: "blob:https://example.com/session", finalUrl: ""},
+    {filename: "page.html", mime: "text/html"},
+    {filename: "unverified.zip"},
+  ]) {
+    const failure = Object.assign(new Error("Cannot verify"), {status: 409});
+    const browser = load({strict: true, firefox, fields, response: {prepare: failure}});
+    await browser.start();
+    assert.equal(browser.state[alarmName].phase, "browser-choice");
+    assert.equal(browser.item.paused, true);
+    assert.equal(browser.operations.includes("resume"), false);
+    assert.ok(browser.requests.some(request => request.op === "blocked"));
+    const message = {type: "wayline-browser-choice", id: 42, prompt: browser.state[alarmName].browserPrompt, choice: "browser"};
+    const source = {id: "test", url: browser.openedTabs[0].url, frameId: 0};
+    const rejected = await new Promise(resolve => browser.api.runtime.onMessage.emit(message, source, resolve));
+    assert.equal(rejected.ok, false);
+    browser.state[alarmName].deadline = Date.now() - 1;
+    await browser.poll();
+    assert.ok(browser.operations.includes("cancel"));
+    assert.equal(browser.operations.includes("resume"), false);
+  }
+});
+
+test("strict retries a verified direct URL without cookie sharing or browser resumption", async () => {
+  const replies = {prepare: Object.assign(new Error("Cannot verify"), {status: 409})};
+  const browser = load({strict: true, response: replies});
+  await browser.start();
+  const message = {type: "wayline-browser-choice", id: 42, prompt: browser.state[alarmName].browserPrompt, choice: "retry"};
+  const source = {id: "test", url: browser.openedTabs[0].url, frameId: 0};
+  const olderStart = new Date(Date.now() - 90_000).toISOString();
+  browser.item.startTime = olderStart;
+  browser.state[alarmName].startTime = olderStart;
+  delete replies.prepare;
+  const result = await new Promise(resolve => browser.api.runtime.onMessage.emit(message, source, resolve));
+  assert.equal(result.ok, true);
+  await browser.poll();
+  assert.ok(browser.operations.includes("activate"));
+  assert.equal(browser.operations.includes("resume"), false);
+  assert.ok(browser.requests.filter(request => request.op === "prepare").every(request => !request.cookies));
+});
+
+test("strict preserves completed browser files and only resumes automatically when desktop is offline", async () => {
+  const complete = load({strict: true, response: {status: {state: "claimed"}}});
+  complete.api.downloads.removeFile = async () => { throw new Error("Completed files must never be removed"); };
+  await complete.start();
+  Object.assign(complete.item, {state: "complete", paused: false});
+  await complete.poll();
+  assert.ok(complete.operations.includes("abandon"));
+  assert.equal(complete.operations.includes("erase"), false);
+  const offline = load({strict: true, response: {prepare: new TypeError("offline")}});
+  const fetch = offline.context.fetch;
+  offline.context.fetch = async (url, options) => {
+    if (url.endsWith("/v1/ping")) throw new TypeError("offline");
+    return await fetch(url, options);
+  };
+  await offline.start();
+  assert.ok(offline.operations.includes("resume"));
+  assert.equal(offline.openedTabs.length, 0);
 });
 
 test("paired profiles default to handoff in both browsers without scanning pages or asking for extra hosts", async () => {

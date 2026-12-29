@@ -37,7 +37,7 @@ from instance import LaunchServer, forward_launch
 from manager import (
     AWAITING_BROWSER,
     ACTIVE, ARCHIVES, DOCUMENTS, IMAGES, MEDIA, PROGRAMS, RESUMABLE, SUBTITLES,
-    DuplicateDownload, Manager, QueueInUse, data_directory, is_drive_download,
+    DuplicateDownload, Manager, QueueInUse, data_directory,
     due_label, format_bytes, is_expired_link_error, is_hls, validate_url,
 )
 from orbit import duration
@@ -52,7 +52,7 @@ from windows_glass import DialogMaterial, configure_system_glass, prepare_system
 
 
 TITLE = 'VeloGet'
-VERSION = '2.0.2'
+VERSION = '2.0.3'
 HERE = Path(__file__).resolve().parent
 ICON = HERE / 'assets' / 'veloget.ico'
 COLUMNS = ('File', 'Status', 'Progress', 'Speed', 'Size', 'Queue', 'Time left', 'Category', 'Date added')
@@ -1851,6 +1851,14 @@ class MainWindow(QMainWindow):
                     events.put((receipt, 'claimed_ack'))
                     self._bridge_wakeup.emit()
 
+                def on_blocked():
+                    events.put(('', 'blocked'))
+                    self._bridge_wakeup.emit()
+
+                def on_drive(url, name, stream):
+                    events.put(('', 'drive', url, name, stream))
+                    self._bridge_wakeup.emit()
+
                 def verify_takeover(url, expected, *, referer='', user_agent='', cookies=''):
                     config = self.manager.settings
                     return verify_direct_download(
@@ -1871,6 +1879,8 @@ class MainWindow(QMainWindow):
                     verify_takeover=verify_takeover,
                     on_activate=on_activate,
                     on_claimed_ack=on_claimed_ack,
+                    on_blocked=on_blocked,
+                    on_drive=on_drive,
                     status_provider=self.manager.bridge_status_summary,
                 )
                 for job in self.manager.jobs.values():
@@ -1917,6 +1927,13 @@ class MainWindow(QMainWindow):
         if not jobs:
             return
         self._inspected_id = jobs[0].id
+        # A tiny file can finish on the first tick. Present the monitor while
+        # the job is still queued, including browser jobs from older profiles.
+        if open_monitor and len(jobs) == 1:
+            live = self.manager.jobs.get(jobs[0].id)
+            if (live is not None and live.status not in {'Completed', 'Cancelled'}
+                    and (live.browser_source or self.manager.settings.show_transfer_window)):
+                self.open_download_window(live, automatic=True)
         try:
             completed = self.manager.tick()
         except OSError as exc:
@@ -1927,57 +1944,6 @@ class MainWindow(QMainWindow):
             self._report_downloads_completed(completed)
             self._run_queue_completions(completed)
         self.refresh()
-        if open_monitor and len(jobs) == 1 and self.manager.settings.show_transfer_window:
-            live = self.manager.jobs.get(jobs[0].id)
-            if live is not None and live.status not in {'Completed', 'Cancelled'}:
-                self.open_download_window(live, automatic=True)
-
-    def _queue_browser_file(self, receipt, url, filename, expected, later=False, *,
-                            folder='', category='', queue='Browser', due=None, exclusive=False,
-                            request_headers=None):
-        if self.bridge is None:
-            return
-        try:
-            chosen_queue = (queue or 'Browser').strip() or 'Browser'
-            rule = self.manager.settings.queue_schedules.get(chosen_queue)
-            if not later and (self.manager.settings.queue_paused or self.manager.queue_held(chosen_queue)
-                              or (rule and not rule.is_open(datetime.now().astimezone())) or is_hls(url)):
-                if self.manager.check_duplicates([url], name=filename, folder=folder, category=category):
-                    self._confirm_browser_file(receipt, url, filename, expected, exclusive=exclusive,
-                                               request_headers=request_headers)
-                    return
-                raise ValueError('This transfer stays in the browser.')
-            if exclusive:
-                self.manager.stage_browser_handoff(
-                    receipt, url, later=later, folder=folder, name=filename, category=category,
-                    queue=chosen_queue, due=(due if later else None), expected_bytes=expected,
-                    request_headers=request_headers,
-                )
-                if not self.bridge.mark_ready(receipt):
-                    self.manager.discard_browser_handoff(receipt)
-                elif folder and category:
-                    self.manager.remember_category_folder(category, folder)
-                return
-            job, = self.manager.add(
-                [url], folder=folder, name=filename, category=category,
-                queue=chosen_queue, hold=(later and due is None), due=(due if later else None),
-                expected_bytes=expected,
-                request_headers=request_headers, browser_source=True,
-            )
-            if folder and category:
-                self.manager.remember_category_folder(category, folder)
-            if later:
-                self.bridge.mark_held(receipt)
-                self.refresh()
-            else:
-                self.takeover_jobs[receipt] = job
-                self._start_and_present_jobs([job], open_monitor=True)
-        except DuplicateDownload:
-            # Even in auto-start mode a repeat always needs an explicit choice.
-            self._confirm_browser_file(receipt, url, filename, expected, exclusive=exclusive,
-                                       request_headers=request_headers)
-        except (OSError, ValueError):
-            self.bridge.finish_takeover(receipt, None)
 
     def _confirm_browser_file(self, receipt, url, filename, expected, *, exclusive=False,
                               request_headers=None):
@@ -1994,9 +1960,6 @@ class MainWindow(QMainWindow):
 
         def chosen(result):
             current = self.takeover_prompts.pop(receipt, None)
-            if prompt.disable_prompt and self.manager.settings.confirm_browser_downloads:
-                self.manager.settings.confirm_browser_downloads = False
-                self.manager.changed()
             if current is None or self.bridge is None:
                 self._acked_prompts.discard(receipt)
                 return
@@ -2069,6 +2032,38 @@ class MainWindow(QMainWindow):
         prompt.finished.connect(chosen)
         self._present_browser_dialog(prompt)
 
+    def _drive_prompt(self, url, name, stream):
+        if stream.state != 'pending':
+            return
+        prompt = BrowserDownloadDialog(
+            self.manager.settings, url, filename=name, expected_bytes=stream.size,
+            queues=self.queue_names(), default_queue='Browser', is_takeover=True,
+            duplicate_check=self.manager.check_duplicates, drive_session=True,
+            tones_fn=lambda: self.surface.tones, parent=None)
+        watcher = QTimer(prompt)
+        watcher.setInterval(500)
+        watcher.timeout.connect(lambda: prompt.reject() if stream.state == 'stopped' else None)
+        watcher.start()
+
+        def chosen(result):
+            watcher.stop()
+            if result != QDialog.DialogCode.Accepted or prompt.action != 'start' or stream.state != 'pending':
+                stream.close()
+                return
+            try:
+                jobs = self.manager.add(
+                    [url], name=prompt.chosen_name, folder=prompt.chosen_folder,
+                    category=prompt.chosen_category, queue=prompt.chosen_queue,
+                    allow_duplicates=prompt.allow_duplicates, expected_bytes=stream.size or None,
+                    browser_source=True, browser_stream=stream)
+            except (OSError, ValueError) as exc:
+                stream.close()
+                self.error('Could not add Drive download', str(exc))
+                return
+            self._start_and_present_jobs(jobs)
+        prompt.finished.connect(chosen)
+        self._present_browser_dialog(prompt)
+
     def process_takeovers(self):
         if self.bridge is None:
             return
@@ -2077,6 +2072,12 @@ class MainWindow(QMainWindow):
                 receipt, *request = self.takeover_events.get_nowait()
             except Empty:
                 break
+            if request and request[0] == 'drive':
+                self._drive_prompt(*request[1:])
+                continue
+            if request == ['blocked']:
+                self.notify('VeloGet could not verify this file. Review the download in the VeloGet extension tab.')
+                continue
             if not request:
                 self._acked_prompts.discard(receipt)
                 prompt = self.takeover_prompts.pop(receipt, None)
@@ -2126,14 +2127,10 @@ class MainWindow(QMainWindow):
             if choice and isinstance(choice[-1], dict):
                 request_headers = choice.pop()
             exclusive = len(choice) > 1 and choice[1] is True
-            should_prompt = ((bool(choice) and choice[0]) or is_drive_download(url)
-                             or getattr(self.manager.settings, 'confirm_browser_downloads', True))
-            if should_prompt:
-                self._confirm_browser_file(receipt, url, filename, expected_bytes, exclusive=exclusive,
-                                           request_headers=request_headers)
-            else:
-                self._queue_browser_file(receipt, url, filename, expected_bytes, exclusive=exclusive,
-                                         request_headers=request_headers)
+            # Never let an older extension or a migrated auto-start preference
+            # bypass confirmation for a real browser download.
+            self._confirm_browser_file(receipt, url, filename, expected_bytes, exclusive=exclusive,
+                                       request_headers=request_headers)
 
     def _prompt_manual_browser_url(self, url: str, page_url: str = ''):
         prompt = BrowserDownloadDialog(

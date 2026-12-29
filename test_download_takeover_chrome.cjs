@@ -102,7 +102,7 @@ async function run() {
   const payload = Buffer.alloc(187546, 65);
   const receipts = new Map();
   const ops = [];
-  let seq = 0;
+  let seq = 0, privateAttempts = 0;
   let server, browser;
 
   try {
@@ -132,7 +132,9 @@ async function run() {
         const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
         ops.push(body);
         if (body.op === "prepare") {
-          if (body.filename === "private-drive.zip") {
+          assert.equal(body.confirm, true);
+          assert.equal(body.strict, true);
+          if (body.filename === "private-drive.zip" && ++privateAttempts === 1) {
             return res.writeHead(409, {"Content-Type": "application/json"})
               .end('{"error":"This private Google Drive download cannot be verified"}');
           }
@@ -158,6 +160,7 @@ async function run() {
             ...(body.confirm ? {confirm: true} : {}),
           }));
         }
+        if (body.op === "blocked") return res.writeHead(200, {"Content-Type": "application/json"}).end('{"state":"blocked"}');
         const entry = receipts.get(body.receipt);
         if (!entry) return res.writeHead(404, {"Content-Type": "application/json"}).end('{"error":"missing"}');
         if (body.op === "commit") return res.writeHead(200, {"Content-Type": "application/json"}).end('{"state":"queued"}');
@@ -238,7 +241,7 @@ async function run() {
       port: ${port},
       automatic: true,
       automaticSince: 0,
-      captureAll: true
+      captureAll: true, strict: true
     }).then(() => true)`);
     const pairReply = await browser.evaluate(popup, `chrome.runtime.sendMessage({type: 'wayline-pair', port: ${port}})`);
     assert.equal(pairReply?.ok, true, `Auto-pair failed: ${JSON.stringify(pairReply)}`);
@@ -292,45 +295,56 @@ async function run() {
     const gdriveEntry = [...receipts.values()].find(r => r.filename === "shopledger-legacy-workshop-main.zip");
     assert.equal(gdriveEntry.abandoned, false);
 
-    // A private Drive file waits for an explicit choice in an extension-owned tab.
-    await browser.evaluate(page, 'document.getElementById("private-drive").click()', true);
-    const fallbackTarget = await until(async () => (await browser.call("Target.getTargets")).targetInfos
-      .find(target => target.url.startsWith(`chrome-extension://${extId}/fallback.html#`)), "private Drive fallback prompt");
-    const fallbackSession = await browser.call("Target.attachToTarget", {targetId: fallbackTarget.targetId, flatten: true});
-    const fallback = {sessionId: fallbackSession.sessionId};
-    await until(() => browser.evaluate(fallback, '!document.getElementById("browser").disabled'), "fallback prompt ready");
-    assert.equal(readdirSync(downloadDir).includes("private-drive.zip"), false, "private file waits for the choice");
-    await browser.evaluate(fallback, 'document.getElementById("browser").click()', true);
-    try {
-      await until(() => readdirSync(downloadDir).includes("private-drive.zip") &&
-        statSync(path.join(downloadDir, "private-drive.zip")).size === payload.length, "private Drive continued intact in browser");
-    } catch (error) {
-      const details = await browser.evaluate(fallback, '({status: document.getElementById("status").textContent})');
-      const history = await browser.evaluate(popup, 'chrome.downloads.search({}).then(items => items.map(({filename,state,paused,error,url}) => ({filename,state,paused,error,url})))');
-      const stored = await browser.evaluate(popup, 'chrome.storage.local.get(null)');
-      throw new Error(`${error.message}: ${JSON.stringify({details, files: readdirSync(downloadDir), history, stored})}`);
+    async function attention() {
+      const target = await until(async () => (await browser.call("Target.getTargets")).targetInfos
+        .find(target => target.url.startsWith(`chrome-extension://${extId}/fallback.html#`)), "attention prompt");
+      const attached = await browser.call("Target.attachToTarget", {targetId: target.targetId, flatten: true});
+      const tab = {sessionId: attached.sessionId};
+      await until(() => browser.evaluate(tab, 'document.getElementById("cancel")?.disabled === false'), "attention ready");
+      assert.equal(await browser.evaluate(tab, 'document.getElementById("browser").hidden'), true);
+      return {tab, target};
     }
-    assert.equal(ops.filter(op => op.op === "prepare" && op.filename === "private-drive.zip").length, 1);
 
-    // 3. Declined .zip must be released cleanly (suggest + resume) and saved by Chrome with full payload
+    // Failed verification stays paused; retry transfers exclusively after verification succeeds.
+    await browser.evaluate(page, 'document.getElementById("private-drive").click()', true);
+    const failed = await attention();
+    assert.equal(readdirSync(downloadDir).includes("private-drive.zip"), false);
+    await browser.evaluate(failed.tab, 'document.getElementById("retry").click()', true);
+    await until(() => [...receipts.values()].some(r => r.filename === "private-drive.zip" && r.acked), "private Drive retried in VeloGet");
+    assert.equal(readdirSync(downloadDir).includes("private-drive.zip"), false);
+    assert.equal(ops.filter(op => op.op === "prepare" && op.filename === "private-drive.zip").length, 2);
+    await browser.call("Target.closeTarget", {targetId: failed.target.targetId});
+
+    // A desktop refusal opens retry/cancel, and explicit cancel leaves no browser file.
     await browser.evaluate(page, 'document.getElementById("zip").click()', true);
-    await until(() => [...receipts.values()].some(r => r.filename === "keep.zip" && r.abandoned), "declined zip released");
-    await until(() => readdirSync(downloadDir).includes("keep.zip") && statSync(path.join(downloadDir, "keep.zip")).size === payload.length, "keep.zip saved intact");
+    const refused = await attention();
+    await browser.evaluate(refused.tab, 'document.getElementById("cancel").click()', true);
+    await until(() => browser.evaluate(popup, 'chrome.downloads.search({}).then(items => items.some(i => (i.filename || i.url).endsWith("keep.zip") && i.state === "interrupted"))'), "cancelled ZIP");
+    assert.equal(readdirSync(downloadDir).includes("keep.zip"), false);
+    await browser.call("Target.closeTarget", {targetId: refused.target.targetId});
 
-    // 4. HTML attachment must NOT be auto-captured by VeloGet and is saved cleanly by Chrome
+    // Active HTML is held for an explanation. Closing the prompt cancels it.
     await browser.evaluate(page, 'document.getElementById("html").click()', true);
-    await until(() => readdirSync(downloadDir).includes("doc.html"), "html download complete");
+    const html = await attention();
+    assert.equal(await browser.evaluate(html.tab, 'document.getElementById("retry").disabled'), true);
+    await browser.call("Target.closeTarget", {targetId: html.target.targetId});
+    await until(() => browser.evaluate(popup, 'chrome.downloads.search({}).then(items => items.some(i => (i.filename || i.url).endsWith("doc.html") && i.state === "interrupted"))'), "HTML cancelled on closing prompt");
+    assert.equal(readdirSync(downloadDir).includes("doc.html"), false);
     assert.equal(ops.some(o => o.op === "prepare" && String(o.filename).endsWith(".html")), false);
 
     // Final disk & history check: .srt, .iso, claimed.iso, cancelled.srt do NOT exist on disk or in Chrome history
+    // Chrome reports "interrupted" before its file thread unlinks staging files.
+    await until(() => !readdirSync(downloadDir).some(f => /\.(tmp|crdownload)$/i.test(f)),
+      "Chrome to clean cancelled temporary files", 100);
     const savedFiles = readdirSync(downloadDir);
+    assert.deepEqual(savedFiles, [], "strict handoff must leave no saved browser files");
     assert.equal(savedFiles.some(f => f.endsWith(".srt") || f.endsWith(".iso") || f.endsWith(".exe") || f.includes("shopledger") || f.endsWith(".crdownload") || f.endsWith(".tmp")), false,
       `Unexpected files left in Chrome download dir: ${JSON.stringify(savedFiles)}`);
     const historyItems = await browser.evaluate(popup, "chrome.downloads.search({})");
     assert.equal(historyItems.some(h => /movie\.srt|ubuntu\.iso|claimed\.iso|cancelled\.srt|ZoomInstallerFull\.exe|shopledger/i.test(h.filename || h.url || "")), false,
       `Cancelled/claimed items leaked into Chrome history: ${JSON.stringify(historyItems)}`);
 
-    console.log("Chrome real download takeover E2E passed (auto-pair, fast files, Drive fallback prompt, browser continuation, and HTML bypass).");
+    console.log("Chrome real download takeover E2E passed (auto-pair, fast files, strict prompts, retry, explicit cancellation, and closed-tab cancellation).");
   } finally {
     if (browser) await browser.close();
     if (server) {

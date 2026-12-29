@@ -33,6 +33,18 @@ globalThis.wayline = (() => {
     } catch { return null; }
   }
 
+  const driveRelayPermission = {origins: ["https://drive.usercontent.google.com/*"]};
+
+  function driveRelaySource(value) {
+    const cleaned = cleanUrl(value);
+    if (!cleaned) return null;
+    const url = new URL(cleaned);
+    const ids = url.searchParams.getAll("id");
+    if (url.origin !== "https://drive.usercontent.google.com" || url.pathname !== "/download" ||
+        ids.length !== 1 || !/^[A-Za-z0-9_-]{1,256}$/.test(ids[0])) return null;
+    return {url: cleaned, id: ids[0], sanitized: `https://drive.usercontent.google.com/download?id=${ids[0]}`};
+  }
+
   function exclusionRule(value) {
     if (typeof value !== "string") return null;
     const rule = value.trim();
@@ -113,7 +125,7 @@ globalThis.wayline = (() => {
   async function settings() {
     const saved = await api.storage.local.get([
       "token", "port", "automatic", "automaticSince", "excludedHosts",
-      "excludedUrls", "captureSuffixes", "confirmAutomatic", "captureAll", "includeCookies"
+      "excludedUrls", "captureSuffixes", "confirmAutomatic", "captureAll", "captureAllExplicit", "includeCookies", "strict"
     ]);
     const rules = (values, parse) => Array.isArray(values) ? [...new Set(values.slice(0, 100).map(parse).filter(Boolean))] : [];
     return {
@@ -123,8 +135,9 @@ globalThis.wayline = (() => {
       automaticSince: saved.automaticSince || 0,
       excludedHosts: rules(saved.excludedHosts, exclusionRule),
       excludedUrls: rules(saved.excludedUrls, cleanUrl),
-      confirmAutomatic: saved.confirmAutomatic === true,
-      captureAll: saved.captureAll !== false,
+      strict: saved.strict !== false,
+      confirmAutomatic: saved.strict !== false || saved.confirmAutomatic === true,
+      captureAll: saved.strict === false || saved.captureAllExplicit === true ? saved.captureAll !== false : true,
       includeCookies: saved.includeCookies === true,
       captureSuffixes: Array.isArray(saved.captureSuffixes)
         ? rules(saved.captureSuffixes, suffixRule).filter(canCaptureSuffix)
@@ -136,7 +149,9 @@ globalThis.wayline = (() => {
     if (!/^[\x21-\x7e]{1,512}$/.test(token)) throw new Error("Paste the browser token from the desktop app, then save settings.");
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Save a valid desktop port.");
     const body = JSON.stringify(payload);
-    if (new TextEncoder().encode(body).length > 65536) throw new Error("The selection is too large. Send fewer links at a time.");
+    if (new TextEncoder().encode(body).length > (path === "/v1/drive" ? 400000 : 65536)) {
+      throw new Error("The selection is too large. Send fewer links at a time.");
+    }
     const abort = new AbortController();
     const timeout = setTimeout(() => abort.abort(), timeoutMs);
     try {
@@ -244,7 +259,8 @@ globalThis.wayline = (() => {
   const memoryDiagnostics = [];
   let diagChain = Promise.resolve();
   function recordDiagnostic(entry) {
-    const item = {at: Date.now(), ...entry};
+    const drive = driveRelaySource(entry.url);
+    const item = {at: Date.now(), ...entry, ...(drive ? {url: drive.sanitized} : {})};
     diagChain = diagChain.catch(() => {}).then(async () => {
       try {
         if (api.storage?.session) {
@@ -278,7 +294,7 @@ globalThis.wayline = (() => {
   }
 
   return {
-    api, cleanUrl, exclusionRule, exclusionMatch, suffixRule, filenameSuffix, linkFilename, textLinks,
+    api, cleanUrl, driveRelaySource, driveRelayPermission, exclusionRule, exclusionMatch, suffixRule, filenameSuffix, linkFilename, textLinks,
     settings, request, ping, desktopStatus, autoPair, send, recordDiagnostic, getDiagnostics, clearDiagnostics,
     defaultSuffixes, discoverySuffixes, mediaSuffixes, subtitleSuffixes, diskAndInstallerSuffixes,
     unsafeSuffixes, canCaptureSuffix,

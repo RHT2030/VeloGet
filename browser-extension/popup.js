@@ -344,7 +344,7 @@ byId("reset-suffixes").addEventListener("click", () => {
 byId("capture-all").addEventListener("change", async event => {
   const field = event.target;
   try {
-    await api.storage.local.set({captureAll: field.checked});
+    await api.storage.local.set({captureAll: field.checked, captureAllExplicit: true});
     status(field.checked ? "Capturing all non-webpage downloads (ISOs, subtitles, media, archives, docs)." : "Capturing only extensions listed below.");
   } catch (error) { field.checked = !field.checked; status(error.message, true); }
 });
@@ -508,7 +508,7 @@ async function updateSyncBanner(config) {
   try {
     const info = await ping(config);
     banner.className = "sync-banner ok";
-    title.textContent = `Connected to VeloGet ${info.version || "2.0.2"}`;
+    title.textContent = `Connected to VeloGet ${info.version || "2.0.3"}`;
     const live = (typeof desktopStatus === "function" && typeof document?.createElement === "function")
       ? await desktopStatus(config) : null;
     if (live && Number.isFinite(live.active)) {
@@ -526,7 +526,7 @@ async function updateSyncBanner(config) {
     if (repaired?.token) {
       byId("token").value = repaired.token;
       banner.className = "sync-banner ok";
-      title.textContent = "Connected to VeloGet 2.0.2";
+      title.textContent = "Connected to VeloGet 2.0.3";
       note.textContent = "Paired and ready to download.";
       if (btn) btn.textContent = "Synced";
       await updateAutomatic();
@@ -592,6 +592,7 @@ byId("reconnect")?.addEventListener?.("click", async () => {
     populateRules(saved);
     byId("capture-all").checked = saved.captureAll;
     byId("confirm-automatic").checked = saved.confirmAutomatic;
+    byId("confirm-automatic").disabled = saved.strict;
     byId("include-cookies").checked = saved.includeCookies;
     byId("settings").open = false;
     [currentTab] = await api.tabs.query({active: true, currentWindow: true});

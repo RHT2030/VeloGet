@@ -66,6 +66,25 @@ class BridgeTests(unittest.TestCase):
         finally:
             connection.close()
 
+    def test_drive_requires_token_and_owning_extension_origin(self):
+        arrivals = []
+        self.bridge._drive.callback = lambda *args: arrivals.append(args)
+        def send(data, origin=CHROMIUM_ORIGIN, **headers):
+            return self.request(data, path='/v1/drive', headers={'Origin': origin, **headers})
+        request = dict(op='open', url='https://drive.usercontent.google.com/download?id=Sample',
+                       filename='sample.pdf', bytes=3)
+        self.assertEqual(send(request, **{'X-Wayline-Token': 'incorrect'})[0], 401)
+        self.assertEqual(send(request, 'https://example.invalid')[0], 403)
+        self.assertFalse(arrivals)
+        status, _, data = send(request)
+        self.assertEqual(status, 200)
+        receipt = json.loads(data)['receipt']
+        abort = dict(op='abort', receipt=receipt)
+        self.assertEqual(send(abort, FIREFOX_ORIGIN)[0], 404)
+        self.assertEqual(arrivals[0][2].state, 'pending')
+        self.assertEqual(send(abort)[0], 200)
+        self.assertEqual(arrivals[0][2].state, 'stopped')
+
     def test_extension_handoff_deduplicates_and_removes_fragment(self):
         for origin in (CHROMIUM_ORIGIN, FIREFOX_ORIGIN):
             with self.subTest(origin=origin):
@@ -147,6 +166,26 @@ class BridgeTests(unittest.TestCase):
         _, foreign = self.prepare(url='https://drive.google.com.example.org/uc?id=abc')
         self.assertNotIn('confirm', foreign)
 
+    def test_strict_handoff_requires_valid_file_and_desktop_confirmation(self):
+        self.assertEqual(self.prepare(strict="yes")[0], 400)
+        self.assertEqual(self.prepare(strict=True, bytes=99)[0], 409)
+        status, data = self.prepare(strict=True, confirm=False, mode="exclusive")
+        self.assertEqual(status, 200)
+        self.assertTrue(data["confirm"])
+        self.takeover("commit", receipt=data["receipt"])
+        self.assertEqual(self.queued[0][-2:], (True, True))
+
+    def test_blocked_transfer_only_notifies_paired_desktop_and_never_queues(self):
+        signals = []
+        self.bridge._on_blocked = lambda: signals.append(True)
+        status, _, _ = self.request({"op": "blocked"}, path="/v1/takeover",
+                                    headers={"Origin": CHROMIUM_ORIGIN, "X-Wayline-Token": "bad"})
+        self.assertIn(status, (401, 403))
+        self.assertEqual(signals, [])
+        self.assertEqual(self.takeover("blocked", filename="sample.zip"), (200, {"state":"blocked"}))
+        self.assertEqual(signals, [True])
+        self.assertEqual(self.queued, [])
+
     def test_takeover_commit_is_idempotent_and_ack_follows_completion(self):
         status, result = self.prepare()
         self.assertEqual(status, 200)
@@ -179,7 +218,7 @@ class BridgeTests(unittest.TestCase):
         status, _, body = self.request({}, path="/v1/ping", headers={"Origin": CHROMIUM_ORIGIN})
         self.assertEqual(status, 200)
         payload = json.loads(body)
-        self.assertEqual(payload, {"ok": True, "version": "2.0.2", "takeover": True})
+        self.assertEqual(payload, {"ok": True, "version": "2.0.3", "takeover": True})
 
     def test_takeover_rejects_ineligible_inputs_and_expired_prepare(self):
         for values in ({"filename": "bad.bat"}, {"filename": "page.html"}, {"filename": "app.application"},
@@ -327,7 +366,7 @@ class BridgeTests(unittest.TestCase):
                     body = json.loads(resp.read())
                     self.assertEqual(resp.status, 200)
                     self.assertEqual(body, {"ok": True, "token": "local-test-token",
-                                            "version": "2.0.2", "port": self.port, "takeover": True})
+                                            "version": "2.0.3", "port": self.port, "takeover": True})
                 finally:
                     connection.close()
         self.assertTrue(self.bridge.extension_paired)
@@ -390,7 +429,7 @@ class BridgeTests(unittest.TestCase):
         # /v1/ping stays backward-compatible.
         ping_code, _, ping_body = self.request({}, path="/v1/ping", headers={"Origin": CHROMIUM_ORIGIN})
         self.assertEqual(ping_code, 200)
-        self.assertEqual(json.loads(ping_body), {"ok": True, "version": "2.0.2", "takeover": True})
+        self.assertEqual(json.loads(ping_body), {"ok": True, "version": "2.0.3", "takeover": True})
 
 
 class DiscoveryTests(unittest.TestCase):

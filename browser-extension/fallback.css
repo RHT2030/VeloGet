@@ -6,7 +6,7 @@ p { line-height: 1.55; }
 #filename { font-weight: 600; overflow-wrap: anywhere; }
 div { display: flex; flex-wrap: wrap; gap: .75rem; margin-top: 1.5rem; }
 button { font: inherit; padding: .7rem 1rem; border-radius: .5rem; border: 1px solid #718078; cursor: pointer; }
-#browser { background: #296e5a; color: white; border-color: #296e5a; }
+#browser, #drive { background: #296e5a; color: white; border-color: #296e5a; }
 button:focus-visible { outline: 3px solid #61aa91; outline-offset: 3px; }
 button:disabled { opacity: .5; cursor: default; }
 .hint { font-size: .85rem; opacity: .75; }

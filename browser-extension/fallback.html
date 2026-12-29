@@ -3,20 +3,23 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>VeloGet — Google Drive download</title>
+  <title>VeloGet — Download needs attention</title>
   <link rel="stylesheet" href="fallback.css">
 </head>
 <body>
   <main>
     <img src="icon-48.png" alt="" width="48" height="48">
-    <h1>Google Drive download</h1>
+    <h1>Download needs attention</h1>
     <p id="filename"></p>
-    <p>This private or session-only download could not be verified by VeloGet. Your browser download is paused.</p>
-    <p>Continue using your signed-in browser, or cancel this download.</p>
-    <div><button id="browser" disabled>Continue in browser</button><button id="cancel" disabled>Cancel download</button></div>
+    <p id="reason">VeloGet could not accept this download. It is paused.</p>
+    <p>Retry after reconnecting VeloGet or updating your session, or cancel this download.</p>
+    <div><button id="drive" hidden disabled>Connect Google Drive</button><button id="retry" disabled>Retry in VeloGet</button><button id="cancel" disabled>Cancel download</button><button id="browser" hidden disabled>Continue in browser</button></div>
+    <p id="drive-privacy" class="hint" hidden>One-time permission for Drive’s download host. Cookies stay inside your browser. VeloGet receives the file, never your Google cookies. After connecting, eligible Drive files open the usual VeloGet download window automatically.</p>
     <p id="status" role="status">Checking download…</p>
-    <p class="hint">Closing this tab resumes the browser download. It also resumes automatically after two minutes.</p>
+    <p id="recovery" class="hint">Closing this tab cancels the paused download. It is also cancelled after two minutes. Existing completed files are kept.</p>
   </main>
+  <script src="shared.js"></script>
+  <script src="drive-relay.js"></script>
   <script src="fallback.js"></script>
 </body>
 </html>

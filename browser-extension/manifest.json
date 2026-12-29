@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "VeloGet — Send to desktop",
-  "version": "2.0.2",
-  "version_name": "VeloGet 2.0.2",
+  "version": "2.0.3",
+  "version_name": "VeloGet 2.0.3",
   "description": "Automatically hand off eligible direct downloads (ISOs, subtitles, media, archives, docs) to VeloGet, or pick video/subtitle tracks.",
   "minimum_chrome_version": "123",
   "permissions": ["activeTab", "alarms", "contextMenus", "downloads", "scripting", "storage"],
