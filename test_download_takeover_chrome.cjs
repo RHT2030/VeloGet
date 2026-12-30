@@ -117,7 +117,7 @@ async function run() {
         return res.writeHead(200, {
           "Content-Type": "application/json",
           "Access-Control-Allow-Origin": origin,
-        }).end(JSON.stringify({ok: true, token: testToken, version: "2.0.4", port, takeover: true}));
+        }).end(JSON.stringify({ok: true, token: testToken, version: "2.0.5", port, takeover: true}));
       }
       if (cleanPath === "/v1/ping") {
         const origin = String(req.headers.origin || "");
@@ -128,7 +128,7 @@ async function run() {
         return res.writeHead(200, {
           "Content-Type": "application/json",
           ...(origin ? {"Access-Control-Allow-Origin": origin} : {}),
-        }).end(JSON.stringify({ok: true, version: "2.0.4", takeover: true}));
+        }).end(JSON.stringify({ok: true, version: "2.0.5", takeover: true}));
       }
       if (cleanPath === "/v1/takeover" && req.method === "POST") {
         assert.equal(req.headers["x-wayline-token"], testToken);

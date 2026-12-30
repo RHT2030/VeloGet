@@ -4,9 +4,17 @@
 
 ## Install on Windows
 
-Run [VeloGet-Setup-2.0.4-x64.msi](https://github.com/RHT2030/VeloGet/releases/download/v2.0.4/VeloGet-Setup-2.0.4-x64.msi). It installs VeloGet for the current user, creates Start Menu and desktop shortcuts, and includes the Chromium and Firefox extensions. The default installation folder is `%LOCALAPPDATA%\Programs\VeloGet`. The installer is unsigned.
+Run [VeloGet-Setup-2.0.5-x64.msi](https://github.com/RHT2030/VeloGet/releases/download/v2.0.5/VeloGet-Setup-2.0.5-x64.msi). It installs VeloGet for the current user, creates Start Menu and desktop shortcuts, and includes the Chromium and Firefox extensions. The default installation folder is `%LOCALAPPDATA%\Programs\VeloGet`. The installer is unsigned.
 
 By default, VeloGet starts in the system tray at Windows sign-in, watches for copied download links, and shows a completion window with the filename, size and save location. Open **Settings → Integration** to change startup or link detection. Open **Settings → Transfers** to change completion notifications.
+
+### Changes in 2.0.5
+
+VeloGet checks the official GitHub repository for stable releases at most once every 24 hours while the installed app runs. The check time survives restarts, including failed checks. Use **Menu → Check for updates** or the tray menu to check immediately.
+
+A new version appears in the app and triggers a Windows notification once per release. Select **View update** to see the release notes. VeloGet downloads the Windows installer in the background by default and verifies its size and SHA-256 against GitHub. Choose **Install and quit** when your transfers are finished.
+
+In **Settings → Integration → VeloGet updates**, you can also select manual checks, notifications only, or automatic installation on quit. Automatic installation requires a verified download, an idle app and a normal exit. Closing to the tray leaves VeloGet running. After updating, reload your unpacked browser extension to use the new files.
 
 ### Changes in 2.0.4
 
@@ -17,7 +25,7 @@ By default, VeloGet starts in the system tray at Windows sign-in, watches for co
 - **More file types and better timing.** Updated capture defaults cover unfamiliar file extensions. The extension gives slower servers more time to reply and identifies downloads that cannot be replayed outside the browser.
 - **Private Google Drive files.** When a supported link needs your signed-in session, choose **Connect Google Drive** and grant access to the Drive download host once. Chrome handles authentication and streams the file to VeloGet without passing along your cookies. Leave the transfer tab open until the download finishes. The current limit is 8 GiB per private transfer, and interrupted downloads need a fresh request from Drive.
 
-**Upgrade** — Quit VeloGet from the system tray, run the MSI, reopen VeloGet and reload the installed extension at `chrome://extensions` or `edge://extensions`. In Firefox, reload the temporary add-on. Confirm version 2.0.4 and check that automatic handoff is enabled.
+**Upgrade** — Quit VeloGet from the system tray, run the MSI, reopen VeloGet and reload the installed extension at `chrome://extensions` or `edge://extensions`. In Firefox, reload the temporary add-on. Confirm version 2.0.5 and check that automatic handoff is enabled.
 
 Chrome and Firefox control what extensions can intercept. Private windows, explicit exclusions, other extensions, browser security checks and files that already finished can prevent capture. When the desktop app is offline, the browser can still download normally. See the [extension guide](browser-extension/README.md).
 

@@ -218,7 +218,7 @@ class BridgeTests(unittest.TestCase):
         status, _, body = self.request({}, path="/v1/ping", headers={"Origin": CHROMIUM_ORIGIN})
         self.assertEqual(status, 200)
         payload = json.loads(body)
-        self.assertEqual(payload, {"ok": True, "version": "2.0.4", "takeover": True})
+        self.assertEqual(payload, {"ok": True, "version": "2.0.5", "takeover": True})
 
     def test_takeover_rejects_ineligible_inputs_and_expired_prepare(self):
         for values in ({"filename": "bad.bat"}, {"filename": "page.html"}, {"filename": "app.application"},
@@ -366,7 +366,7 @@ class BridgeTests(unittest.TestCase):
                     body = json.loads(resp.read())
                     self.assertEqual(resp.status, 200)
                     self.assertEqual(body, {"ok": True, "token": "local-test-token",
-                                            "version": "2.0.4", "port": self.port, "takeover": True})
+                                            "version": "2.0.5", "port": self.port, "takeover": True})
                 finally:
                     connection.close()
         self.assertTrue(self.bridge.extension_paired)
@@ -429,7 +429,7 @@ class BridgeTests(unittest.TestCase):
         # /v1/ping stays backward-compatible.
         ping_code, _, ping_body = self.request({}, path="/v1/ping", headers={"Origin": CHROMIUM_ORIGIN})
         self.assertEqual(ping_code, 200)
-        self.assertEqual(json.loads(ping_body), {"ok": True, "version": "2.0.4", "takeover": True})
+        self.assertEqual(json.loads(ping_body), {"ok": True, "version": "2.0.5", "takeover": True})
 
 
 class DiscoveryTests(unittest.TestCase):

@@ -156,6 +156,9 @@ class Settings:
     completion_sound: str = ''
     start_at_signin: bool = True
     close_to_tray: bool = True
+    update_mode: str = 'download'
+    notified_release: str = ''
+    last_update_check: int = 0
     partial_folder: str = ''
     login_origins: list[str] = field(default_factory=list)
     transfer_columns: list[str] = field(default_factory=list)
@@ -441,6 +444,13 @@ class Manager:
                     self._dirty = True
             self.settings.glass_frost = min(100, max(0, int(self.settings.glass_frost)))
             self.settings.close_to_tray = bool(self.settings.close_to_tray)
+            if self.settings.update_mode not in ('manual', 'notify', 'download', 'install'):
+                self.settings.update_mode = 'notify'
+            if (not isinstance(self.settings.notified_release, str)
+                    or not re.fullmatch(r'[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,5}', self.settings.notified_release)):
+                self.settings.notified_release = ''
+            if type(self.settings.last_update_check) is not int or self.settings.last_update_check < 0:
+                self.settings.last_update_check = 0
             self.settings.confirm_browser_downloads = bool(self.settings.confirm_browser_downloads)
             self.settings.clipboard_files_only = bool(self.settings.clipboard_files_only)
             self.settings.onboarding_seen = bool(self.settings.onboarding_seen)

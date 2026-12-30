@@ -48,11 +48,12 @@ from queue_io import export_ef2, export_txt, export_wlq, import_queue_file
 from sources import DEFAULT_EXTENSIONS
 from theme import GlassBackground, GlassPanel, ProgressDelegate, SPACE, colors, styles, ui_font
 from windows_files import reveal_in_explorer
+from updates import UpdateController, launch_installer
 from windows_glass import DialogMaterial, configure_system_glass, prepare_system_glass, transparency_enabled
 
 
 TITLE = 'VeloGet'
-VERSION = '2.0.4'
+VERSION = '2.0.5'
 HERE = Path(__file__).resolve().parent
 ICON = HERE / 'assets' / 'veloget.ico'
 COLUMNS = ('File', 'Status', 'Progress', 'Speed', 'Size', 'Queue', 'Time left', 'Category', 'Date added')
@@ -164,6 +165,8 @@ class MainWindow(QMainWindow):
         self.shell.setContentsMargins(SPACE['lg'], SPACE['md'], SPACE['lg'], SPACE['md'])
         self.shell.setSpacing(SPACE['md'])
         self._build_header()
+        self.updates = UpdateController(self, VERSION)
+        self.shell.addWidget(self.updates.strip)
         self._build_clipboard_bar()
         self._build_workspace()
         self._build_shortcuts()
@@ -267,6 +270,7 @@ class MainWindow(QMainWindow):
         self.main_menu.addSeparator()
         self.tray_action = self._add_menu(self.main_menu, 'Continue in notification area', self.hide_to_tray)
         self.tray_action.setEnabled(False)
+        self._add_menu(self.main_menu, 'Check for updates…', self.check_updates)
         self._add_menu(self.main_menu, 'About VeloGet…', self.show_about)
         self._add_menu(self.main_menu, 'Quit', self.quit)
 
@@ -1398,6 +1402,8 @@ class MainWindow(QMainWindow):
             self.manager.settings = dialog.settings
             self.manager.apply_speed_limits()
             self.manager.changed()
+            if old.update_mode != dialog.settings.update_mode:
+                self.updates.mode_changed()
             self.apply_appearance()
             if old.clipboard != dialog.settings.clipboard:
                 self.clipboard_changed()
@@ -2342,6 +2348,7 @@ class MainWindow(QMainWindow):
         self._add_menu(menu, 'Settings…', self.edit_settings)
         menu.addSeparator()
         self._add_menu(menu, 'Show VeloGet', self.show_from_tray)
+        self._add_menu(menu, 'Check for updates…', self.check_updates)
         self._add_menu(menu, 'About VeloGet…', self.show_about)
         self._add_menu(menu, 'Quit', self.quit)
         self.tray.setContextMenu(menu)
@@ -2351,6 +2358,11 @@ class MainWindow(QMainWindow):
         self.tray.messageClicked.connect(self.show_from_tray)
         self.tray.show()
         self.tray_action.setEnabled(True)
+
+    def check_updates(self):
+        if not self.isVisible() or self.isMinimized():
+            self.show_from_tray()
+        self.updates.show_details(check=True)
 
     def show_about(self):
         AboutDialog(VERSION, ICON, self).exec()
@@ -2552,6 +2564,7 @@ class MainWindow(QMainWindow):
             self.hide()
             return
         if self.preview:
+            self.updates.stop()
             if hasattr(self, 'dialog_material'):
                 self.dialog_material.detach()
             event.accept()
@@ -2584,6 +2597,7 @@ class MainWindow(QMainWindow):
         if hasattr(self, '_col_save_timer'):
             self._col_save_timer.stop()
         self._save_window_geometry()
+        self.updates.stop()
         self.timer.stop()
         self.stop_bridge()
         for window in list(self.download_windows.values()):
@@ -2653,7 +2667,12 @@ def main():
         except OSError:
             logging.warning('Could not read the Windows sign-in setting.', exc_info=True)
     window = MainWindow(manager)
-    application.commitDataRequest.connect(lambda _mgr: setattr(window, '_force_quit', True))
+    if not arguments.smoke_test and not os.environ.get('WAYLINE_DATA_DIR') and getattr(sys, 'frozen', False):
+        window.updates.start()
+    def end_session(_mgr):
+        window.updates.shutdown = True
+        window._force_quit = True
+    application.commitDataRequest.connect(end_session)
     window.launch_server = LaunchServer(window)
     if arguments.add:
         window._start_and_present_jobs(launch_jobs, open_monitor=not arguments.later)
@@ -2674,7 +2693,15 @@ def main():
                 window.quit()
 
         QTimer.singleShot(600, close_when_idle)
-    return application.exec()
+    result = application.exec()
+    # Release the queue and stop the bridge before Windows Installer touches the app.
+    if window.updates.pending_install and not window.updates.shutdown:
+        try:
+            launch_installer(*window.updates.pending_install)
+        except (OSError, ValueError, RuntimeError):
+            QMessageBox.warning(None, 'Update could not start',
+                                'VeloGet could not verify or open the installer. Reopen VeloGet and check for updates again.')
+    return result
 
 
 if __name__ == '__main__':

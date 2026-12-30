@@ -1213,6 +1213,16 @@ class SettingsDialog(QDialog):
         self.close_to_tray = QCheckBox('Keep running in system tray when closing the window')
         self.close_to_tray.setChecked(getattr(settings, 'close_to_tray', True))
         integration.addRow(self.close_to_tray)
+        self.update_mode = QComboBox()
+        self.update_mode.addItem('Check only when I ask', 'manual')
+        self.update_mode.addItem('Notify me of new releases', 'notify')
+        self.update_mode.addItem('Download updates and ask before installing', 'download')
+        self.update_mode.addItem('Download and install when I quit', 'install')
+        self.update_mode.setCurrentIndex(self.update_mode.findData(settings.update_mode))
+        _field(integration, 'VeloGet &updates', self.update_mode)
+        integration.addRow(_label(
+            'VeloGet checks GitHub at most once every 24 hours automatically. '
+            'Closing to the tray keeps VeloGet running. Choose Quit to exit.', 'hint', wrap=True))
         self.completion_sound = QLineEdit(settings.completion_sound)
         self.completion_sound.setPlaceholderText('Optional WAV file')
         _field(integration, 'Completion sound', self.completion_sound)
@@ -1407,6 +1417,7 @@ class SettingsDialog(QDialog):
             scan_executable=scanner, scan_arguments=self.scanner_args.toPlainText(),
             start_at_signin=self.signin.isChecked(),
             close_to_tray=self.close_to_tray.isChecked(),
+            update_mode=self.update_mode.currentData(),
             completion_sound=sound,
             partial_folder=partial,
             show_transfer_window=self.show_transfer_window.isChecked(),

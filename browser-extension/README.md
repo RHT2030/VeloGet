@@ -5,7 +5,7 @@ After installation and pairing, **automatic download handoff** is on by default 
 
 VeloGet leaves new downloads in the browser while the browser flags a suspicious filename or has a security scan pending. A cleared ISO or installer still requires confirmation in VeloGet.
 
-## Strict handoff in 2.0.4
+## Strict handoff in 2.0.5
 
 Once the desktop app confirms it is available, the extension cancels Chrome's native transfer before asking you to review it. This prevents Chrome's filename timeout from saving a buffered file while you decide. The extension can retry a supported link from the interrupted download record. No browser download is resumed by that retry.
 
