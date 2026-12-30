@@ -229,7 +229,7 @@ async function fallbackHarness(options = {}) {
   const api = {runtime: {sendMessage: async message => {
     calls.push(message);
     if (message.choice === "info") return {ok: true, strict: true, driveEligible: true, retryable: true,
-      filename: "file.pdf", autoDrive: options.automatic === true};
+      filename: "file.pdf", driveGranted: options.driveGranted, autoDrive: options.automatic === true};
     if (message.choice === "drive") return options.opening ? await options.opening : opened;
     return {ok: true};
   }}, permissions: {contains: async () => options.granted !== false,
@@ -256,6 +256,11 @@ test("first Drive connection requests only its host from the click; later automa
   assert.deepEqual(JSON.parse(JSON.stringify(first.calls.find(call => call.permission).permission)),
     {origins: ["https://drive.usercontent.google.com/*"]});
   assert.equal(first.transfers(), 1);
+  const alreadyGranted = await fallbackHarness({driveGranted: true});
+  assert.equal(alreadyGranted.node("drive").textContent, "Download with VeloGet");
+  await alreadyGranted.click("drive");
+  assert.equal(alreadyGranted.calls.some(call => call.permission), false);
+  assert.equal(alreadyGranted.transfers(), 1);
   const automatic = await fallbackHarness({automatic: true});
   assert.equal(automatic.calls.some(call => call.permission), false);
   assert.equal(automatic.transfers(), 1);
@@ -352,7 +357,7 @@ test("strict defaults migrate old capture and confirmation settings and force ex
     assert.equal(config.captureAll, true);
     assert.equal(config.confirmAutomatic, true);
     await browser.start();
-    assert.deepEqual(browser.operations, ["pause", "prepare", "commit"]);
+    assert.deepEqual(browser.operations, firefox ? ["pause", "prepare", "commit"] : ["pause", "cancel", "prepare", "commit"]);
     assert.equal(browser.requests[0].strict, true);
     assert.equal(browser.requests[0].confirm, true);
     assert.equal(browser.requests[0].mode, "exclusive");
@@ -360,6 +365,25 @@ test("strict defaults migrate old capture and confirmation settings and force ex
     assert.ok(browser.operations.includes("activate"));
     assert.equal(browser.operations.includes("resume"), false);
   }
+});
+
+test("strict Chrome waits for the cancellation to become visible before preparing a file", async () => {
+  const browser = load({strict: true});
+  const cancel = browser.api.downloads.cancel;
+  let attempts = 0;
+  browser.api.downloads.cancel = async id => {
+    if (++attempts === 1) return;
+    await cancel(id);
+    browser.item.paused = false;
+  };
+  browser.context.setTimeout = (callback, delay) => delay === 50 ? setImmediate(callback) : 1;
+  await browser.start();
+  for (let i = 0; i < 10; i++) await flush();
+  assert.equal(attempts, 2);
+  assert.deepEqual(browser.operations, ["pause", "cancel", "prepare", "commit"]);
+  await browser.poll();
+  assert.ok(browser.operations.includes("activate"));
+  assert.equal(browser.operations.includes("resume"), false);
 });
 
 test("Drive relay validates the exact HTTPS download host and sanitizes all session parameters", () => {
@@ -376,7 +400,7 @@ test("Drive relay validates the exact HTTPS download host and sanitizes all sess
     "blob:https://drive.google.com/opaque"]) assert.equal(browser.context.wayline.driveRelaySource(value), null, value);
 });
 
-test("Drive connection requires an explicit host grant and sends only sanitized metadata before native cancellation", async () => {
+test("Drive connection stops Chrome before waiting for a grant and sends only sanitized metadata", async () => {
   for (const firefox of [false, true]) {
     const url = "https://drive.usercontent.google.com/download?id=private_pdf&authuser=0&confirm=secret";
     const browser = load({strict: true, firefox, fields: {url, finalUrl: url, filename: "private.pdf"},
@@ -387,6 +411,11 @@ test("Drive connection requires an explicit host grant and sends only sanitized 
     const message = {type: "wayline-browser-choice", id: 42, prompt: browser.state[alarmName].browserPrompt};
     const send = choice => new Promise(resolve => browser.api.runtime.onMessage.emit({...message, ...choice}, source, resolve));
     const info = await send({choice: "info"});
+    if (!firefox) {
+      assert.equal(browser.item.state, "interrupted");
+      assert.equal(browser.item.error, "USER_CANCELED");
+      browser.item.paused = false;
+    }
     assert.equal(info.driveEligible, true);
     assert.equal(info.autoDrive, false);
     assert.deepEqual(browser.permissionCalls, []);

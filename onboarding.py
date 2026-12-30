@@ -152,7 +152,7 @@ class VisualGuideCanvas(QWidget):
                 painter.setPen(ink if self._synced else muted)
                 painter.setFont(ui_font(9, QFont.Weight.DemiBold))
                 msg = (
-                    'Synced automatically! Extension connected to VeloGet 2.0.3'
+                    'Synced automatically! Extension connected to VeloGet 2.0.4'
                     if self._synced else
                     'Listening on 127.0.0.1:8769 — load the extension to auto-sync…'
                 )
@@ -428,7 +428,7 @@ class OnboardingDialog(QDialog):
         self._flash_phase = (self._flash_phase + 1) % 2
         if synced:
             self.sync_status_lbl.setText(
-                'Connected & synced! Your browser extension paired automatically with VeloGet 2.0.3.'
+                'Connected & synced! Your browser extension paired automatically with VeloGet 2.0.4.'
             )
             self.sync_status_lbl.setStyleSheet(f'color: {self._tones()["success"]}; font-weight: 700;')
         else:

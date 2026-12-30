@@ -85,6 +85,10 @@
     document.getElementById("browser").hidden = result.strict !== false;
     document.getElementById("drive").hidden = !result.driveEligible;
     document.getElementById("drive-privacy").hidden = !result.driveEligible;
+    if (result.driveGranted) {
+      document.getElementById("drive").textContent = "Download with VeloGet";
+      document.getElementById("drive-privacy").textContent = "Chrome has already granted Drive access. Use your existing sign-in for this and future supported downloads. Your Google cookies stay in Chrome.";
+    }
     if (result.strict === false) document.getElementById("recovery").textContent = "Closing this tab resumes the browser download. It also resumes after two minutes.";
     status.textContent = "Choose how to continue.";
     enable();
@@ -93,7 +97,7 @@
 
   document.getElementById("drive").addEventListener("click", () => {
     // Keep this call synchronous with the user's click: no automatic permission requests.
-    const permission = api.permissions.request(driveRelayPermission);
+    const permission = info?.driveGranted ? null : api.permissions.request(driveRelayPermission);
     void startDrive(true, permission);
   });
   ["retry", "browser", "cancel"].forEach(id => document.getElementById(id).addEventListener("click", async () => {

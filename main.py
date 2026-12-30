@@ -52,7 +52,7 @@ from windows_glass import DialogMaterial, configure_system_glass, prepare_system
 
 
 TITLE = 'VeloGet'
-VERSION = '2.0.3'
+VERSION = '2.0.4'
 HERE = Path(__file__).resolve().parent
 ICON = HERE / 'assets' / 'veloget.ico'
 COLUMNS = ('File', 'Status', 'Progress', 'Speed', 'Size', 'Queue', 'Time left', 'Category', 'Date added')

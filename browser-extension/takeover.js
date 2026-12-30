@@ -169,12 +169,41 @@
   }
 
   function ownsPause(item, track) {
+    if (track.nativeStopped) return cancelledByBrowser(item, track);
     return item?.startTime === track.startTime && item.paused === true && item.state !== "complete";
+  }
+
+  // Chrome can publish a fully buffered file when its filename callback times out,
+  // even if pause() succeeded. Never leave that clock running during desktop review.
+  async function stopNative(id, track, config) {
+    if (track.nativeStopped) return;
+    // The API promise may resolve before the downloads index reflects pause
+    // or cancellation. Keep the filename callback pending during that interval.
+    for (let attempt = 0; attempt < 24; ++attempt) {
+      const item = await browserItem(id, track);
+      if (!item || item.startTime !== track.startTime || item.state === "complete" ||
+          !eligibleAtStart.has(item.danger) || excluded(item, config)) {
+        throw new Error("The browser download changed before handoff.");
+      }
+      if (item.state === "in_progress" && (attempt === 0 || attempt % 4 === 0)) {
+        await api.downloads.cancel(item.id).catch(() => {});
+      }
+      const stopped = await browserItem(id, track);
+      if (cancelledByBrowser(stopped, track)) {
+        track.nativeStopped = true;
+        await save(id, track);
+        releaseSuggest(id);
+        return;
+      }
+      if (stopped?.state !== "in_progress") break;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    throw new Error("Chrome could not confirm cancellation.");
   }
 
   function canFinish(item, track, config) {
     return ownsPause(item, track) && allowedDanger.has(item.danger) &&
-      (track.bytes === null || item.totalBytes === track.bytes) &&
+      (track.bytes === null || item.totalBytes === track.bytes || (track.nativeStopped && item.totalBytes <= 0)) &&
       !excluded(item, config) && captureSuffix(item, config) !== null;
   }
 
@@ -213,6 +242,8 @@
     try {
       item = api.downloads ? await browserItem(id, track) : null;
       if (!item || item.startTime !== track.startTime) {
+        stopped = true;
+      } else if (track.nativeStopped && cancelledByBrowser(item, track)) {
         stopped = true;
       } else if (item.state === "in_progress" || ownsPause(item, track)) {
         try {
@@ -276,6 +307,16 @@
   }
 
   async function release(id, track, config) {
+    if (track.nativeStopped) {
+      if (track.receipt) await bestEffort("abandon", track, config);
+      track.receipt = "";
+      const item = await browserItem(id, track).catch(() => null);
+      if (config.strict && !stopping && config.automatic && cancelledByBrowser(item, track) &&
+          eligibleAtStart.has(item.danger) && !excluded(item, config)) {
+        return browserChoice(id, track, "Chrome's download was stopped. Retry in VeloGet or cancel.");
+      }
+      return forget(id);
+    }
     if (config.strict && !stopping && config.automatic && await api.permissions.contains(access)) {
       const item = await browserItem(id, track).catch(() => null);
       if (ownsPause(item, track) && !excluded(item, config) && allowedDanger.has(item.danger)) {
@@ -414,6 +455,11 @@
     }
     track.phase = "cancelling";
     await save(id, track);
+    if (track.nativeStopped && cancelledByBrowser(item, track)) {
+      track.phase = "owned";
+      await save(id, track);
+      return activate(id, track, config);
+    }
     let cancelled = false;
     try {
       await api.downloads.cancel(item.id);
@@ -437,7 +483,7 @@
     if (track.phase === "browser-choice") {
       if (config.strict && Date.now() >= track.deadline && !stopping && config.automatic) {
         const item = await browserItem(id, track);
-        if (ownsPause(item, track)) await api.downloads.cancel(item.id);
+        if (!track.nativeStopped && ownsPause(item, track)) await api.downloads.cancel(item.id);
         await forget(id);
         if (track.receipt) await bestEffort("abandon", track, config);
       } else if (stopping || !config.automatic || Date.now() >= track.deadline || !await api.permissions.contains(access)) {
@@ -502,7 +548,7 @@
     } catch (error) {
       if (!config.strict) throw error;
       const item = await browserItem(id, track);
-      if (ownsPause(item, track)) await api.downloads.cancel(item.id);
+      if (!track.nativeStopped && ownsPause(item, track)) await api.downloads.cancel(item.id);
       await forget(id);
       if (track.receipt) await bestEffort("abandon", track, config);
       return;
@@ -525,9 +571,10 @@
         (driveRelaySource(item.finalUrl) || driveRelaySource(item.url));
       if (message.choice === "info") {
         const consent = (await api.storage.local.get("driveRelayConsent")).driveRelayConsent === true;
+        const driveGranted = Boolean(drive && await api.permissions.contains(driveRelayPermission));
         return {ok: true, filename: track.filename, reason: track.reason, strict: config.strict,
-          retryable: track.retryable !== false, driveEligible: Boolean(drive),
-          autoDrive: Boolean(drive && consent && await api.permissions.contains(driveRelayPermission))};
+          retryable: track.retryable !== false, driveEligible: Boolean(drive), driveGranted,
+          autoDrive: driveGranted && consent};
       }
       if (message.choice === "drive") {
         if (!drive || !config.automatic || stopping || !await api.permissions.contains(driveRelayPermission)) return {ok: false};
@@ -545,7 +592,7 @@
           if (Number.isInteger(sender.tab?.id) && api.tabs.get) await api.tabs.get(sender.tab.id);
           if (!ownsPause(current, track) || !currentConfig.automatic || excluded(current, currentConfig) ||
               !allowedDanger.has(current.danger)) throw new Error("The browser download changed. Retry from Drive.");
-          await api.downloads.cancel(current.id);
+          if (!track.nativeStopped) await api.downloads.cancel(current.id);
           const cancelled = await browserItem(message.id, track);
           if (cancelled?.state === "complete" || (cancelled && !cancelledByBrowser(cancelled, track))) {
             throw new Error("The browser transfer could not be stopped safely.");
@@ -568,8 +615,9 @@
       } else if (message.choice === "browser" && !config.strict) await release(message.id, track, config);
       else if (message.choice === "cancel") {
         const item = await browserItem(message.id, track);
-        if (ownsPause(item, track)) await api.downloads.cancel(item.id);
-        else if (item?.state !== "complete") return {ok: false};
+        if (ownsPause(item, track)) {
+          if (!track.nativeStopped) await api.downloads.cancel(item.id);
+        } else if (item?.state !== "complete") return {ok: false};
         await forget(message.id);
         if (track.receipt) await bestEffort("abandon", track, config);
       } else return {ok: false};
@@ -585,7 +633,7 @@
         const config = await settings();
         if (config.strict) {
           const item = await browserItem(id, track);
-          if (ownsPause(item, track)) await api.downloads.cancel(item.id);
+          if (!track.nativeStopped && ownsPause(item, track)) await api.downloads.cancel(item.id);
           await forget(id);
           if (track.receipt) await bestEffort("abandon", track, config);
         } else await release(id, track, config);
@@ -602,7 +650,7 @@
     const now = Date.now();
     for (const [previous, expires] of tried) if (expires <= now) tried.delete(previous);
     if (tried.has(id) || (!config.strict && (tried.size >= 64 || work.size > 8))) return;
-    const initial = await browserItem(id, null, hint);
+    const initial = await browserItem(id, retryTrack, hint);
     const parsed = candidate(retryTrack && ownsPause(initial, retryTrack) ?
       {...initial, paused: false, state: "in_progress", error: undefined} : initial, config, Boolean(retryTrack));
     if (!parsed) {
@@ -637,12 +685,18 @@
           receipt: "", startTime: initial.startTime, bytes: payload.bytes,
           filename: payload.filename,
           retryable: !browserOnly,
+          ...(retryTrack?.nativeStopped ? {nativeStopped: true} : {}),
           deadline: now + maximumWait, phase: "preparing",
           ...(payload.confirm ? {confirm: true} : {}), exclusive: true,
         };
         await Promise.all([arm(id), save(id, track)]);
         recorded = true;
         if (!retryTrack || !ownsPause(initial, retryTrack)) await api.downloads.pause(id);
+        if (!firefox && config.strict && !track.nativeStopped) {
+          const live = await request("/v1/ping", {}, config, 2000);
+          if (!live?.takeover) throw new Error("VeloGet handoff is unavailable.");
+          await stopNative(id, track, config);
+        }
       }
 
       if (browserOnly) {

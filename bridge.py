@@ -717,7 +717,7 @@ class BrowserBridge:
                             {
                                 "ok": True,
                                 "token": owner._token,
-                                "version": "2.0.3",
+                                "version": "2.0.4",
                                 "port": owner.port,
                                 "takeover": owner._on_takeover is not None,
                             },
@@ -741,7 +741,7 @@ class BrowserBridge:
                                 self.rfile.read(int(lengths[0]))
                             except OSError:
                                 pass
-                        self._reply(200, {"ok": True, "version": "2.0.3", "takeover": owner._on_takeover is not None}, cors=True)
+                        self._reply(200, {"ok": True, "version": "2.0.4", "takeover": owner._on_takeover is not None}, cors=True)
                         return
                     if self.path == "/v1/status":
                         lengths = self.headers.get_all("Content-Length", [])

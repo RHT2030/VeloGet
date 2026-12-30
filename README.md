@@ -4,18 +4,20 @@
 
 ## Install on Windows
 
-Run [VeloGet-Setup-2.0.3-x64.msi](https://github.com/RHT2030/VeloGet/releases/download/v2.0.3/VeloGet-Setup-2.0.3-x64.msi). It installs VeloGet for the current user, creates Start Menu and desktop shortcuts, and includes the Chromium and Firefox extensions. The default installation folder is `%LOCALAPPDATA%\Programs\VeloGet`. The installer is unsigned.
+Run [VeloGet-Setup-2.0.4-x64.msi](https://github.com/RHT2030/VeloGet/releases/download/v2.0.4/VeloGet-Setup-2.0.4-x64.msi). It installs VeloGet for the current user, creates Start Menu and desktop shortcuts, and includes the Chromium and Firefox extensions. The default installation folder is `%LOCALAPPDATA%\Programs\VeloGet`. The installer is unsigned.
 
 By default, VeloGet starts in the system tray at Windows sign-in, watches for copied download links, and shows a completion window with the filename, size and save location. Open **Settings → Integration** to change startup or link detection. Open **Settings → Transfers** to change completion notifications.
 
-### Changes in 2.0.3
+### Changes in 2.0.4
+
+- **Fixed Chrome's 16-second timeout.** When automatic handoff is active, VeloGet confirms the desktop connection and stops the eligible Chrome download before checking the link or waiting for your decision. This prevents a buffered file from being saved while a Drive permission prompt or download window is open.
 
 - **Review before downloading.** The desktop app opens Download File Info for every captured browser transfer. Choose Start Download, Download Later or Cancel. Starting a file opens its progress window before the transfer begins.
 - **No silent browser fallback during strict handoff.** If a paired, running VeloGet cannot verify an intercepted file, the extension holds the transfer and explains the problem. Retry when available or cancel. Closing the attention tab or allowing it to expire cancels the pending transfer.
 - **More file types and better timing.** Updated capture defaults cover unfamiliar file extensions. The extension gives slower servers more time to reply and identifies downloads that cannot be replayed outside the browser.
 - **Private Google Drive files.** When a supported link needs your signed-in session, choose **Connect Google Drive** and grant access to the Drive download host once. Chrome handles authentication and streams the file to VeloGet without passing along your cookies. Leave the transfer tab open until the download finishes. The current limit is 8 GiB per private transfer, and interrupted downloads need a fresh request from Drive.
 
-**Upgrade** — Quit VeloGet from the system tray, run the MSI, reopen VeloGet and reload the installed extension at `chrome://extensions` or `edge://extensions`. In Firefox, reload the temporary add-on. Confirm version 2.0.3 and check that automatic handoff is enabled.
+**Upgrade** — Quit VeloGet from the system tray, run the MSI, reopen VeloGet and reload the installed extension at `chrome://extensions` or `edge://extensions`. In Firefox, reload the temporary add-on. Confirm version 2.0.4 and check that automatic handoff is enabled.
 
 Chrome and Firefox control what extensions can intercept. Private windows, explicit exclusions, other extensions, browser security checks and files that already finished can prevent capture. When the desktop app is offline, the browser can still download normally. See the [extension guide](browser-extension/README.md).
 

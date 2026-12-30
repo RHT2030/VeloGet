@@ -1,7 +1,7 @@
 "use strict";
 
-// Real headless Chrome E2E test verifying automatic interception of fast small files (.srt, .iso),
-// clean fallback on desktop refusal (.zip), and bypass of ordinary webpages (.html).
+// Real headless Chrome E2E test verifying strict handoff, including a tiny Drive
+// file left at its verification-failure prompt beyond Chrome's 16-second timeout.
 // Pass a packaged Chromium directory as argv[2] to test the MSI/installer bundle extension.
 const assert = require("node:assert/strict");
 const {spawn} = require("node:child_process");
@@ -100,9 +100,10 @@ async function run() {
   }));
 
   const payload = Buffer.alloc(187546, 65);
+  const privatePayload = Buffer.alloc(1024, 65);
   const receipts = new Map();
   const ops = [];
-  let seq = 0, privateAttempts = 0;
+  let seq = 0, privateAttempts = 0, takeoverReady = false, sentPrivate = 0;
   let server, browser;
 
   try {
@@ -116,14 +117,18 @@ async function run() {
         return res.writeHead(200, {
           "Content-Type": "application/json",
           "Access-Control-Allow-Origin": origin,
-        }).end(JSON.stringify({ok: true, token: testToken, version: "2.0.0", port, takeover: true}));
+        }).end(JSON.stringify({ok: true, token: testToken, version: "2.0.4", port, takeover: true}));
       }
       if (cleanPath === "/v1/ping") {
         const origin = String(req.headers.origin || "");
+        if (req.method === "POST") {
+          takeoverReady = true;
+          ops.push({op: "ping", takeover: true});
+        }
         return res.writeHead(200, {
           "Content-Type": "application/json",
           ...(origin ? {"Access-Control-Allow-Origin": origin} : {}),
-        }).end(JSON.stringify({ok: true, version: "2.0.0", takeover: true}));
+        }).end(JSON.stringify({ok: true, version: "2.0.4", takeover: true}));
       }
       if (cleanPath === "/v1/takeover" && req.method === "POST") {
         assert.equal(req.headers["x-wayline-token"], testToken);
@@ -132,6 +137,7 @@ async function run() {
         const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
         ops.push(body);
         if (body.op === "prepare") {
+          assert.equal(takeoverReady, true, "the bridge must advertise takeover support before strict preparation");
           assert.equal(body.confirm, true);
           assert.equal(body.strict, true);
           if (body.filename === "private-drive.zip" && ++privateAttempts === 1) {
@@ -206,12 +212,14 @@ async function run() {
         return;
       }
       if (cleanPath === "/download") {
+        const content = req.url.includes("id=private") ? privatePayload : payload;
+        if (content === privatePayload) res.once("finish", () => { sentPrivate += content.length; });
         return res.writeHead(200, {
           "Content-Type": "application/zip",
           "Content-Disposition": req.url.includes("id=private") ? 'attachment; filename="private-drive.zip"' :
             'attachment; filename="shopledger-legacy-workshop-main.zip"',
-          "Content-Length": payload.length,
-        }).end(payload);
+          "Content-Length": content.length,
+        }).end(content);
       }
       if (cleanPath.endsWith(".srt") || cleanPath.endsWith(".iso") || cleanPath.endsWith(".zip")) {
         const name = cleanPath.split("/").pop();
@@ -248,6 +256,9 @@ async function run() {
     assert.equal(pairReply?.token, testToken);
     const tok = await browser.evaluate(popup, "chrome.storage.local.get('token').then(v => v.token)");
     assert.equal(tok, testToken);
+    const capabilities = await browser.evaluate(popup,
+      "globalThis.wayline.settings().then(config => globalThis.wayline.ping(config))");
+    assert.equal(capabilities.takeover, true);
 
     const page = await browser.open(`${base}/page`);
     await until(() => browser.evaluate(page, "document.readyState === 'complete' && !!document.querySelector('#srt')"), "fixture loaded");
@@ -305,12 +316,28 @@ async function run() {
       return {tab, target};
     }
 
-    // Failed verification stays paused; retry transfers exclusively after verification succeeds.
+    // Regression: Chrome used to complete fully buffered files about 16 seconds
+    // after pause. A verification failure must cancel native ownership instead.
     await browser.evaluate(page, 'document.getElementById("private-drive").click()', true);
     const failed = await attention();
-    assert.equal(readdirSync(downloadDir).includes("private-drive.zip"), false);
+    await delay(19_000);
+    const privateUrl = `${base}/download?id=private&export=download`;
+    const nativePrivate = await browser.evaluate(popup,
+      `chrome.downloads.search({}).then(items => items.find(item => item.url === ${JSON.stringify(privateUrl)}))`);
+    assert.ok(nativePrivate, "the cancelled native Drive transfer must remain identifiable before retry");
+    assert.equal(nativePrivate.state, "interrupted", "the native transfer must be cancelled beyond Chrome's completion deadline");
+    assert.equal(nativePrivate.error, "USER_CANCELED");
+    assert.equal(nativePrivate.canResume, false);
+    assert.equal(nativePrivate.totalBytes, privatePayload.length);
+    // Chrome can reset bytesReceived to zero after cancellation. Check that the
+    // entire response was sent and no second native request was made.
+    assert.equal(sentPrivate, privatePayload.length);
+    assert.deepEqual(readdirSync(downloadDir), [], "waiting at the attention prompt must never save a browser file");
     await browser.evaluate(failed.tab, 'document.getElementById("retry").click()', true);
     await until(() => [...receipts.values()].some(r => r.filename === "private-drive.zip" && r.acked), "private Drive retried in VeloGet");
+    const retriedPrivate = [...receipts.values()].find(r => r.filename === "private-drive.zip" && r.acked);
+    assert.equal(retriedPrivate.bytes, privatePayload.length);
+    assert.equal(retriedPrivate.activated, true);
     assert.equal(readdirSync(downloadDir).includes("private-drive.zip"), false);
     assert.equal(ops.filter(op => op.op === "prepare" && op.filename === "private-drive.zip").length, 2);
     await browser.call("Target.closeTarget", {targetId: failed.target.targetId});
@@ -344,7 +371,7 @@ async function run() {
     assert.equal(historyItems.some(h => /movie\.srt|ubuntu\.iso|claimed\.iso|cancelled\.srt|ZoomInstallerFull\.exe|shopledger/i.test(h.filename || h.url || "")), false,
       `Cancelled/claimed items leaked into Chrome history: ${JSON.stringify(historyItems)}`);
 
-    console.log("Chrome real download takeover E2E passed (auto-pair, fast files, strict prompts, retry, explicit cancellation, and closed-tab cancellation).");
+    console.log("Chrome real download takeover E2E passed (auto-pair, fast files, 19-second buffered Drive regression, retry, explicit cancellation, and closed-tab cancellation).");
   } finally {
     if (browser) await browser.close();
     if (server) {
