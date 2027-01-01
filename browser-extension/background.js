@@ -61,6 +61,16 @@ api.contextMenus.onClicked.addListener(async info => {
   try {
     if (info.menuItemId !== "wayline-send") return;
     const link = info.linkUrl || info.srcUrl;
+    const magnet = (link || info.selectionText || "").trim();
+    if (/^magnet:/i.test(magnet)) {
+      if (!/^magnet:\?/i.test(magnet) || magnet.length > 16384 || /[\r\n"]/.test(magnet) ||
+          !new URL(magnet).searchParams.getAll("xt").some(value =>
+            /^urn:(?:btih:(?:[a-f0-9]{40}|[a-z2-7]{32})|btmh:1220[a-f0-9]{64})$/i.test(value))) {
+        throw new Error("Choose one valid BitTorrent magnet link.");
+      }
+      await globalThis.wayline.request("/v1/magnet", {magnet}, await settings());
+      return await notice("Review this magnet link in VeloGet.");
+    }
     if (!link && info.selectionText) return await reviewSelection(info);
     const url = cleanUrl(link || "");
     if (!url) throw new Error("This source is not a direct HTTP(S) link. Open VeloGet to find public file links.");

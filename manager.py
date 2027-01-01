@@ -556,9 +556,12 @@ class Manager:
     def save(self, force=False):
         if not self._dirty or (not force and time.monotonic() - self._last_save < 2):
             return
+        # Jobs contain only scalar fields. Keep dynamic runtime attributes
+        # (including any transient session data) out of the persisted schema.
+        keys = tuple(f.name for f in fields(Job))
         snapshot = {'version': 1, 'settings': asdict(self.settings),
-                    'jobs': [asdict(job) for job in self.jobs.values()]}
-        payload = json.dumps(snapshot, ensure_ascii=False, indent=2)
+                    'jobs': [{key: getattr(job, key) for key in keys} for job in self.jobs.values()]}
+        payload = json.dumps(snapshot, ensure_ascii=False, separators=(',', ':'))
         if force:
             with self._write_lock:
                 with self._save_state_lock:
@@ -685,9 +688,22 @@ class Manager:
             seen.add(identity)
         return duplicates
 
+    def _target_batch(self):
+        # The review dialog may ask on each keystroke. Reuse parsed URL
+        # identities while checking mutable jobs for renames, edits and removals.
+        key = [(id(j), j.url, j.target, j.status == 'Cancelled') for j in self.jobs.values()]
+        if key != getattr(self, '_target_key', None):
+            self._target_index = _BatchTargets(self.jobs.values())
+            self._target_key = key
+        batch = _BatchTargets(())
+        batch.by_url = self._target_index.by_url.copy()
+        batch.by_target = self._target_index.by_target.copy()
+        batch.reserved = self._target_index.reserved.copy()
+        return batch
+
     def check_duplicates(self, urls, *, folder='', name='', category=''):
         """Inspect an addition without creating directories, reserving names, or saving."""
-        batch = _BatchTargets(self.jobs.values())
+        batch = self._target_batch()
         plans = self._addition_plans(urls, folder, name, category, batch)
         return self._duplicate_plans(plans, batch, len(plans) == 1 and bool(name.strip()))
 
@@ -695,7 +711,7 @@ class Manager:
             username='', password='', expected_bytes=None, source_page='', request_headers=None,
             allow_duplicates=False, browser_source=False, _save=True, _handoff=None, _batch=None,
             _check_target=True, browser_stream=None):
-        batch = _batch or _BatchTargets(self.jobs.values())
+        batch = _batch or self._target_batch()
         plans = self._addition_plans(urls, folder, name, category, batch)
         if browser_stream is not None and (len(plans) != 1 or not is_drive_download(plans[0][1]) or hold or due):
             raise ValueError('Choose one Drive file to download now.')
@@ -1209,12 +1225,12 @@ class Manager:
             if job.status == 'Scheduled' and job.due is not None and job.due <= now:
                 job.status, job.due, job.retry_at = 'Queued', None, None
                 self._dirty = True
-            if (not self.settings.queue_paused and not self.queue_held(job.queue) and job.status == 'Queued'
+            if (job.status == 'Queued' and not self.settings.queue_paused and not self.queue_held(job.queue)
                     and len(self._workers) < self.settings.concurrent
                     and occupied[job.queue] < limits.get(job.queue, self.settings.concurrent)):
                 self._start(job)
                 occupied[job.queue] += 1
-        if not self.settings.queue_paused:
+        if not self.settings.queue_paused and any(rule.sync_minutes for rule in self.settings.queue_schedules.values()):
             for job in self.jobs.values():
                 if len(self._workers) >= self.settings.concurrent:
                     break

@@ -20,7 +20,8 @@ def pipe_name(directory):
 
 
 def forward_launch(directory, arguments):
-    packet = json.dumps({'urls': arguments.add, 'folder': arguments.folder, 'queue': arguments.queue,
+    packet = json.dumps({'urls': arguments.add, 'torrent': getattr(arguments, 'torrent', ''),
+                         'folder': arguments.folder, 'queue': arguments.queue,
                          'later': arguments.later}).encode() + b'\n'
     if len(packet) > MAX_MESSAGE:
         raise ValueError('This group of links is too large. Send fewer links at once.')
@@ -96,6 +97,11 @@ class LaunchServer(QLocalServer):
                     raise ValueError('Choose a local folder for downloads.')
             if self.window.quit_requested:
                 raise ValueError('VeloGet is closing. Try again after it exits.')
+            torrent = payload.get('torrent', '')
+            if torrent != '':
+                from torrent_links import validate_source
+                source = validate_source(torrent)
+                QTimer.singleShot(0, lambda: self.window.open_torrents(source=source))
             if urls:
                 jobs = self.window.manager.add(urls, folder=folder, queue=queue.strip() or 'Main', hold=later)
                 self.window._start_and_present_jobs(jobs, open_monitor=not later)

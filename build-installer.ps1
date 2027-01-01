@@ -1,7 +1,7 @@
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
-$Version = '2.0.5'
+$Version = '3.0.0'
 $project = (Resolve-Path -LiteralPath $PSScriptRoot).ProviderPath
 $build = Join-Path $project 'build'
 $release = Join-Path $project 'release'

@@ -17,6 +17,8 @@ env/
 
 # Test & runtime scratch directories
 .manager-test-*/
+.torrent-test-*/
+.browser-stream-*/
 .transfer-test-*/
 .hls-test-*/
 .refresh-test-*/

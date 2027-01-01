@@ -22,6 +22,7 @@ import math
 import os
 from pathlib import Path
 import re
+import select
 import shutil
 import socket
 import threading
@@ -95,7 +96,7 @@ class _Info:
 _FORMAT = "wayline-partial-v3"
 _LEGACY_FORMATS = {"wayline-partial-v1", "wayline-partial-v2"}
 _CHUNK = 1024 * 1024
-_FILE_BUFFER = 4 * 1024 * 1024
+_FILE_BUFFER = 256 * 1024
 _PUBLISH_CHUNK = 8 * 1024 * 1024
 _MAX_DECOMPRESSED = 256 * 1024 * 1024
 _MAX_BROWSER_STREAM = 8 * 1024 * 1024 * 1024
@@ -196,14 +197,15 @@ def _hasher_for_slice(path: Path, limit: int, offset: int = 0) -> hashlib._Hash:
     return hasher
 
 
-def _write_state_file(work: Path, state: dict) -> None:
+def _write_state_file(work: Path, state: dict, *, durable: bool = True) -> None:
     temporary = work / "state.tmp"
     _check_file(temporary)
     _check_file(work / "state.json")
     with temporary.open("w", encoding="utf-8") as stream:
         json.dump(state, stream, separators=(",", ":"))
         stream.flush()
-        os.fsync(stream.fileno())
+        if durable:
+            os.fsync(stream.fileno())
     os.replace(temporary, work / "state.json")
 
 
@@ -558,6 +560,65 @@ def _read_chunk_size(limiter: _Limiter) -> int:
     if rates:
         size = min(size, max(16 * 1024, min(rates) // 8))
     return size
+
+
+class _ReceiveBuffer:
+    """Reuse receive storage and coalesce socket fragments into useful disk writes.
+
+    Start small, then target roughly 50 ms of the observed receive rate. Slow
+    sources retain small reads; fast sources avoid thousands of Python calls,
+    allocations, scheduler locks and progress signals for small TCP fragments.
+    The returned view is valid until the next read from this buffer.
+    """
+
+    def __init__(self):
+        self.size = 64 * 1024
+        self.buffer = bytearray(self.size)
+
+    def read(self, response, maximum: int):
+        amount = min(maximum, self.size)
+        readinto = getattr(response, "readinto", None)
+        if readinto is None:
+            return response.read1(amount)
+        started = time.monotonic()
+        raw_response = getattr(response, "_raw", response)
+        incoming = getattr(raw_response, "fp", raw_response)
+        sock = getattr(getattr(incoming, "raw", None), "_sock", None)
+        if sock is not None and hasattr(response, "read1"):
+            # A fixed-size HTTP read can wait indefinitely while a peer trickles
+            # bytes, delaying pause/abort. Read one fragment normally, then only
+            # coalesce fragments which are already ready, for at most 50 ms.
+            block = response.read1(amount)
+            received = len(block)
+            if received == amount or not block:
+                elapsed = max(0.000001, time.monotonic() - started)
+                if received:
+                    self.size = max(16 * 1024, min(_CHUNK, int(received / elapsed * 0.05)))
+                return block
+            if amount > len(self.buffer):
+                self.buffer = bytearray(amount)
+            view = memoryview(self.buffer)[:amount]
+            view[:received] = block
+            while True:
+                if (time.monotonic() - started >= 0.05 or sock.fileno() < 0
+                        or not select.select([sock], [], [], 0)[0]):
+                    break
+                block = response.read1(amount - received)
+                view[received:received + len(block)] = block
+                received += len(block)
+                if (not block or received == amount or time.monotonic() - started >= 0.05
+                        or sock.fileno() < 0 or not select.select([sock], [], [], 0)[0]):
+                    break
+        else:
+            if amount > len(self.buffer):
+                self.buffer = bytearray(amount)
+            view = memoryview(self.buffer)[:amount]
+            received = readinto(view)
+        elapsed = max(0.000001, time.monotonic() - started)
+        if received:
+            target = int(received / elapsed * 0.05)
+            self.size = max(16 * 1024, min(_CHUNK, target))
+        return view[:received]
 
 
 def _origin(url: str) -> tuple[str, str, int | None]:
@@ -1139,6 +1200,9 @@ class _KeepAliveResponse:
     def read1(self, amt: int = -1) -> bytes:
         return self._raw.read1(amt)
 
+    def readinto(self, buffer) -> int:
+        return self._raw.readinto(buffer)
+
     def mark_reusable(self) -> None:
         self._reusable = not getattr(self._raw, "will_close", True)
 
@@ -1277,6 +1341,7 @@ def _range_part(url: str, options: DownloadOptions, info: _Info, index: int,
                 _check_file(part)
                 open_mode = "r+b" if scheduler.single_file else "ab"
                 with part.open(open_mode, buffering=_FILE_BUFFER) as stream:
+                    receiver = _ReceiveBuffer()
                     if scheduler.single_file:
                         stream.seek(start)
                     scheduler.attach_stream(index, stream)
@@ -1287,7 +1352,7 @@ def _range_part(url: str, options: DownloadOptions, info: _Info, index: int,
                             if current > current_end:
                                 return
                             chunk_size = _read_chunk_size(limiter)
-                            block = response.read1(min(chunk_size, remaining, current_end - current + 1))
+                            block = receiver.read(response, min(chunk_size, remaining, current_end - current + 1))
                             if not block:
                                 raise EOFError("The connection ended before the range was complete.")
                             limiter.take(len(block), abort)
@@ -1351,9 +1416,11 @@ def _ranges_download(url: str, options: DownloadOptions, info: _Info, state: dic
         finally:
             keepalive.close()
     try:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=options.connections,
+        remaining_bytes = sum(scheduler._remaining(index) for index in range(len(scheduler.offsets)))
+        workers = min(options.connections, max(1, remaining_bytes // _MIN_RANGE))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers,
                                                    thread_name_prefix="wayline-range") as pool:
-            futures = [pool.submit(worker) for _ in range(options.connections)]
+            futures = [pool.submit(worker) for _ in range(workers)]
             for future in concurrent.futures.as_completed(futures):
                 try:
                     future.result()
@@ -1416,6 +1483,7 @@ def _single_http(url: str, options: DownloadOptions, info: _Info, part: Path,
                     wire_count = 0
                     written_count = 0
                     raw_buf = bytearray() if raw_deflate_fallback else None
+                    receiver = _ReceiveBuffer()
                     with part.open("wb", buffering=_FILE_BUFFER) as stream:
                         def _emit(chunk: bytes, *, enforce_limit: bool) -> None:
                             nonlocal written_count
@@ -1431,7 +1499,7 @@ def _single_http(url: str, options: DownloadOptions, info: _Info, part: Path,
                         while True:
                             _stop_check(stop)
                             chunk_size = _read_chunk_size(limiter)
-                            block = response.read1(chunk_size)
+                            block = receiver.read(response, chunk_size)
                             if not block:
                                 break
                             wire_count += len(block)
@@ -1552,10 +1620,13 @@ def _single_ftp(url: str, options: DownloadOptions, info: _Info, part: Path,
                     offset = 0
                     data = connection.transfercmd("RETR " + _ftp_path(url))
                 count = offset
-                with data, part.open("ab") as stream:
+                from proxy_routing import tune_socket
+                tune_socket(data)
+                receiver = _ReceiveBuffer()
+                with data, data.makefile("rb", buffering=256 * 1024) as incoming, part.open("ab", buffering=_FILE_BUFFER) as stream:
                     while True:
                         _stop_check(stop)
-                        block = data.recv(_CHUNK)
+                        block = receiver.read(incoming, _read_chunk_size(limiter))
                         if not block:
                             break
                         if info.total is not None and count + len(block) > info.total:
@@ -1784,7 +1855,12 @@ def _prepare(work: Path, identity: str, info: _Info, mode: str, count: int,
         else:
             offsets = [0] * len(segments)
             hashes = [hashlib.sha256() for _ in segments]
-        _save_state(work, state)
+        # No downloaded bytes exist yet. A crash before the first checkpoint
+        # simply discards this empty/unverified state on restart. Avoid forcing
+        # an extra journal flush for every new (especially tiny) download.
+        state["checkpoints"] = [{"size": 0, "sha256": hashlib.sha256().hexdigest()}
+                                for _ in segments]
+        _write_state_file(work, state, durable=False)
     return state, offsets, hashes
 
 

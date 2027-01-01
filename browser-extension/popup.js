@@ -508,7 +508,7 @@ async function updateSyncBanner(config) {
   try {
     const info = await ping(config);
     banner.className = "sync-banner ok";
-    title.textContent = `Connected to VeloGet ${info.version || "2.0.5"}`;
+    title.textContent = `Connected to VeloGet ${info.version || ""}`.trim();
     const live = (typeof desktopStatus === "function" && typeof document?.createElement === "function")
       ? await desktopStatus(config) : null;
     if (live && Number.isFinite(live.active)) {
@@ -520,13 +520,17 @@ async function updateSyncBanner(config) {
     } else {
       note.textContent = "Downloads go directly to VeloGet cleanly.";
     }
+    const version = api.runtime.getManifest?.().version;
+    if (version && info.version && version !== info.version) {
+      note.textContent = `Extension ${version} · Desktop ${info.version}. Update both and reload the extension.`;
+    }
     if (btn) btn.textContent = "Synced";
   } catch {
     const repaired = typeof autoPair === "function" ? await autoPair({port: config.port}) : null;
     if (repaired?.token) {
       byId("token").value = repaired.token;
       banner.className = "sync-banner ok";
-      title.textContent = "Connected to VeloGet 2.0.5";
+      title.textContent = "Connected to VeloGet";
       note.textContent = "Paired and ready to download.";
       if (btn) btn.textContent = "Synced";
       await updateAutomatic();

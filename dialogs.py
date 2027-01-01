@@ -243,7 +243,7 @@ class AddDialog(QDialog):
         body.addLayout(title_row)
 
         self.urls = QPlainTextEdit()
-        self.urls.setPlaceholderText('https://example.com/file.zip')
+        self.urls.setPlaceholderText('Paste a download URL or a magnet link')
         self.urls.setAccessibleName('Download links')
         self.urls.setAccessibleDescription('One link per line')
         self.urls.setTabChangesFocus(True)
@@ -535,6 +535,16 @@ class AddDialog(QDialog):
         control.setFocus()
 
     def accept(self):
+        source = self.urls.toPlainText().strip()
+        if source.lower().startswith('magnet:'):
+            from torrent_links import validate_magnet
+            try:
+                self.payload = {'magnet': validate_magnet(source)}
+            except ValueError as error:
+                self._error(str(error), self.urls)
+                return
+            super().accept()
+            return
         urls = []
         for number, line in enumerate(self.urls.toPlainText().split('\n'), 1):
             if line.strip():
@@ -1050,6 +1060,18 @@ class SpeedLimitDialog(QDialog):
         _heading(body, 'Speed limits', job.name if job else 'Set the default rate for new and running downloads.')
         form = _form()
         self.inherit = None
+        self.profile = None
+        if job is None:
+            self.profile = QComboBox()
+            self.profile.addItem(f'Current  ·  {settings.concurrent} files × {settings.connections} connections', None)
+            for name, concurrent, connections in (
+                ('Quiet', 1, 2), ('Single stream', 1, 1), ('Balanced', 3, 8),
+                ('Large file', 1, 16), ('Fast queue', 5, 8),
+            ):
+                self.profile.addItem(f'{name}  ·  {concurrent} files × {connections} connections',
+                                     (concurrent, connections))
+            _field(form, '&Transfer profile', self.profile)
+            self.profile.setToolTip('Connection ceilings for new direct transfers. Host limits still apply.')
         if job is not None:
             self.inherit = QCheckBox('Use the default per-download limit')
             self.inherit.setChecked(job.speed_limit_kib is None)
@@ -1063,7 +1085,7 @@ class SpeedLimitDialog(QDialog):
         self.global_limit.setAccessibleDescription('Shared by all downloads. Zero means unlimited.')
         _field(form, '&All downloads combined', self.global_limit)
         body.addLayout(form)
-        body.addWidget(_label('Use 0 for unlimited. 1,024 KB/s equals 1 MB/s.', 'hint', wrap=True))
+        body.addWidget(_label('Use 0 for unlimited. Direct download limits apply here. Set torrent limits in Torrents.', 'hint', wrap=True))
         self.turn_off_btn = QPushButton('Turn off limits (Unlimited)')
         self.turn_off_btn.setAutoDefault(False)
         self.turn_off_btn.setCursor(Qt.CursorShape.PointingHandCursor)

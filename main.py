@@ -53,7 +53,7 @@ from windows_glass import DialogMaterial, configure_system_glass, prepare_system
 
 
 TITLE = 'VeloGet'
-VERSION = '2.0.5'
+VERSION = '3.0.0'
 HERE = Path(__file__).resolve().parent
 ICON = HERE / 'assets' / 'veloget.ico'
 COLUMNS = ('File', 'Status', 'Progress', 'Speed', 'Size', 'Queue', 'Time left', 'Category', 'Date added')
@@ -120,6 +120,7 @@ class MainWindow(QMainWindow):
         self._glass_prepared = prepare_system_glass(self)
         self._native_transparency = self._glass_prepared and transparency_enabled()
         self.manager = manager
+        self.torrents = None
         self.grabber_scheduler = GrabberScheduler(manager.directory)
         self.grabber_error = ''
         self.preview = preview
@@ -220,6 +221,7 @@ class MainWindow(QMainWindow):
         self.main_menu = QMenu(self)
         self._overflow_nav = []
         for title, handler in (
+            ('Torrents', self.open_torrents),
             ('Scheduler', self.edit_schedules),
             ('Grabber', self.open_grabber),
             ('Rules', self.edit_category_rules),
@@ -254,6 +256,7 @@ class MainWindow(QMainWindow):
         header.addWidget(self.add_button)
 
         self._add_menu(self.main_menu, 'Find page links…', self.find_links)
+        self._add_menu(self.main_menu, 'Find identical files…', self.find_copies)
         self._add_menu(self.main_menu, 'Add URL range (1–500)…', self.add_url_range)
         self._add_menu(self.main_menu, 'Appearance && Calibre editions…', lambda: self.edit_settings(appearance=True))
         self._add_menu(self.main_menu, 'Setup guide (Browser && Extension)…', lambda: self.show_onboarding(manual=True))
@@ -485,6 +488,8 @@ class MainWindow(QMainWindow):
         self.table.setTextElideMode(Qt.TextElideMode.ElideMiddle)
         self.table.setItemDelegateForColumn(2, ProgressDelegate(lambda: self.surface.tones, self.table))
         self.table.itemSelectionChanged.connect(self.selection_changed)
+        self.table.verticalScrollBar().valueChanged.connect(self._paint_viewport)
+        self.table.viewport().installEventFilter(self)
         self.table.itemDoubleClicked.connect(lambda _item: self.open_selected())
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self.open_context_menu)
@@ -773,6 +778,7 @@ class MainWindow(QMainWindow):
     def _build_shortcuts(self):
         for key, handler in [
             ('Ctrl+N', self.add_downloads),
+            ('Ctrl+T', self.open_torrents),
             ('Ctrl+K', self.focus_search),
             ('Ctrl+F', self.focus_search),
             ('Ctrl+,', self.edit_settings),
@@ -851,6 +857,9 @@ class MainWindow(QMainWindow):
 
     def eventFilter(self, watched, event):
         if event.type() in (QEvent.Type.Resize, QEvent.Type.LayoutRequest):
+            if (event.type() == QEvent.Type.Resize and len(self.row_ids) > 400
+                    and hasattr(self, 'table') and watched is self.table.viewport()):
+                QTimer.singleShot(0, self._paint_viewport)
             if watched is getattr(self, '_header_strip', None):
                 controls = [widget for widget, _ in self._overflow_nav]
                 compact = self._needs_overflow(watched.layout(), watched.width(), controls)
@@ -891,6 +900,7 @@ class MainWindow(QMainWindow):
     def populate_job_menu(self, menu):
         picks = self.selected()
         self._add_menu(menu, 'Properties && SHA-256…', self.edit_properties, len(picks) == 1)
+        self._add_menu(menu, 'Download health…', self.download_health, len(picks) == 1)
         self._add_menu(menu, 'Open live monitor window', self.show_details, len(picks) == 1)
         self._add_menu(menu, 'Open download location', self.open_selection_folder, bool(picks))
         self._add_menu(menu, 'Copy download URLs', self.copy_urls, bool(picks))
@@ -1137,15 +1147,44 @@ class MainWindow(QMainWindow):
         rebuild = self.row_ids != ids
         self.row_ids = ids
         vscroll = self.table.verticalScrollBar().value() if rebuild else 0
+        self._collecting_rows = True
         self.table.blockSignals(True)
         if rebuild:
+            if max(self.table.rowCount(), len(visible)) > 400:
+                self.table.clearContents()
             self.table.setRowCount(len(visible))
             self.table.clearSelection()
             self._row_signatures = [None] * len(visible)
 
-        dark = self.surface.tones['dark']
         live_segments = self.manager.segments_snapshot()
-        for i, job in enumerate(visible):
+        if rebuild:
+            self.table.verticalScrollBar().setValue(vscroll)
+            if picks:
+                for i, job_id in enumerate(ids):
+                    if job_id in picks:
+                        idx = self.table.model().index(i, 0)
+                        self.table.selectionModel().select(idx, QItemSelectionModel.SelectionFlag.Select |
+                                                            QItemSelectionModel.SelectionFlag.Rows)
+        self._collecting_rows = False
+        self._paint_viewport(live=live_segments)
+        self.table.blockSignals(False)
+        self._refresh_summary(jobs, visible, live_segments)
+
+    def _paint_viewport(self, *_args, live=None):
+        if not self.row_ids or getattr(self, '_collecting_rows', False):
+            return
+        dark = self.surface.tones['dark']
+        live_segments = self.manager.segments_snapshot() if live is None else live
+        first, last = 0, len(self.row_ids)
+        if last > 400:
+            # QTableWidget keeps all indexes selectable. Only materialize the
+            # visible band plus overscan, even on a jump to the final record.
+            first = max(0, self.table.rowAt(0) - 12)
+            last = min(last, first + 30 + self.table.viewport().height() // 44)
+        for i in range(first, last):
+            job = self.manager.jobs.get(self.row_ids[i])
+            if job is None:
+                continue
             progress = 100 if job.status == 'Completed' else (min(100, job.received / job.total * 100) if job.total else None)
             rate = self.manager.speed(job)
             status = job.status
@@ -1195,13 +1234,8 @@ class MainWindow(QMainWindow):
                            or (due_label(job.due) if job.due else display_status))
                     if item.toolTip() != tip:
                         item.setToolTip(tip)
-            if rebuild and job.id in picks:
-                idx = self.table.model().index(i, 0)
-                self.table.selectionModel().select(idx, QItemSelectionModel.SelectionFlag.Select |
-                                                    QItemSelectionModel.SelectionFlag.Rows)
-        self.table.blockSignals(False)
-        if rebuild:
-            self.table.verticalScrollBar().setValue(vscroll)
+    def _refresh_summary(self, jobs, visible, live_segments):
+        group = self.queues.currentData()
         self.pages.setCurrentWidget(self.table if visible else self.pages.widget(1))
         self.empty_title.setText('No matching downloads' if jobs else 'VeloGet queue is empty')
         self.empty_note.setText('Try a different filter or search.' if jobs else 'Drop a link anywhere on this window or press Ctrl+N to pop open Add Download.')
@@ -1210,7 +1244,7 @@ class MainWindow(QMainWindow):
         waiting = sum(job.status in {'Queued', 'Scheduled', 'Held'} for job in jobs)
         done_count = sum(job.status == 'Completed' for job in jobs)
         attention_count = sum(job.status in {'Paused', 'Failed', 'Cancelled'} for job in jobs)
-        total_speed = sum(self.manager.speed(job) for job in jobs)
+        total_speed = sum(self.manager.speed(job) for job in jobs if job.status in ACTIVE)
 
         self.live_speed_pill.setText(f'↓ {format_bytes(total_speed)}/s' if total_speed > 0 else f'{in_progress} active · {waiting} waiting')
         filter_counts = {
@@ -1335,6 +1369,18 @@ class MainWindow(QMainWindow):
                 return self.manager.add(remaining, **options)
         return []
 
+    def open_torrents(self, _checked=False, *, source=''):
+        if self.quit_requested:
+            return
+        from torrent_ui import TorrentCenter
+        if self.torrents is None:
+            self.torrents = TorrentCenter(self)
+        self.torrents.show()
+        self.torrents.raise_()
+        self.torrents.activateWindow()
+        if source:
+            self.torrents.review(source)
+
     def add_downloads(self, _checked=False, *, urls=None):
         if urls is None and self.manager.settings.clipboard:
             clip = self._clipboard_candidate()
@@ -1344,6 +1390,9 @@ class MainWindow(QMainWindow):
         while dialog.exec() == QDialog.DialogCode.Accepted:
             try:
                 payload = dict(dialog.payload)
+                if 'magnet' in payload:
+                    self.open_torrents(source=payload['magnet'])
+                    return
                 links = payload.pop('urls')
                 if payload.get('username') and dialog.remember_login.isChecked():
                     from site_logins import origin, save
@@ -1419,12 +1468,56 @@ class MainWindow(QMainWindow):
                 return
             if job is None:
                 settings.limit_kib = dialog.limit_kib
+                profile = getattr(dialog, 'profile', None)
+                if profile and profile.currentData():
+                    settings.concurrent, settings.connections = profile.currentData()
             elif job.id in self.manager.jobs:
                 job.speed_limit_kib = None if dialog.inherit.isChecked() else dialog.limit_kib
             settings.global_limit_kib = dialog.global_limit_kib
             self.manager.apply_speed_limits()
             self.manager.changed()
             self.refresh()
+
+    def find_copies(self):
+        from file_review import CopiesDialog
+        dialog = CopiesDialog(self)
+        dialog.exec()
+        dialog.deleteLater()
+
+    def download_health(self):
+        picks = self.selected()
+        if len(picks) != 1:
+            return
+        job, = picks
+        settings = self.manager.settings
+        cap = self.manager.effective_limit(job)
+        rate = self.manager.speed(job)
+        parts = [job.name, f'{job.status}  ·  {format_bytes(rate)}/s  ·  {format_bytes(job.received)} received']
+        if job.error:
+            parts.append(job.error)
+        if job.drive_session:
+            parts.append('This file uses a signed-in browser session. Keep the browser open until it finishes.')
+        elif job.resumable is False:
+            parts.append('This source did not offer resumable ranges. More connections may have no effect.')
+        elif job.resumable is True:
+            parts.append('The source reported support for resuming this transfer.')
+        if settings.queue_paused or self.manager.queue_held(job.queue):
+            parts.append('The queue is on hold. Release it to allow new transfers.')
+        if job.due:
+            parts.append(f'Scheduled for {due_label(job.due)}.')
+        if cap or settings.global_limit_kib:
+            if cap:
+                parts.append(f'File limit  ·  {format_bytes(cap * 1024)}/s')
+            if settings.global_limit_kib:
+                parts.append(f'Shared direct download limit  ·  {format_bytes(settings.global_limit_kib * 1024)}/s')
+            parts.append('Use Speed limit to adjust these caps.')
+        else:
+            parts.append('No file or shared speed cap. Server limits, network conditions and disk activity can still affect throughput.')
+        box = QMessageBox(self)
+        box.setWindowTitle('Download health')
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.setText('\n\n'.join(parts))
+        box.exec()
 
     def find_links(self):
         dialog = PageDialog(parent=self)
@@ -1815,16 +1908,28 @@ class MainWindow(QMainWindow):
         links = self.dropped_urls(event.mimeData())
         if links:
             event.acceptProposedAction()
-            self.add_downloads(urls=links)
+            direct = []
+            for link in links:
+                if link.lower().startswith('magnet:') or os.path.isabs(link):
+                    self.open_torrents(source=link)
+                else:
+                    direct.append(link)
+            if direct:
+                self.add_downloads(urls=direct)
 
     @staticmethod
     def dropped_urls(mime):
-        candidates = [item.toString(QUrl.ComponentFormattingOption.FullyEncoded) for item in mime.urls()]
+        candidates = [item.toLocalFile() if item.isLocalFile() else
+                      item.toString(QUrl.ComponentFormattingOption.FullyEncoded) for item in mime.urls()]
         result = []
         for value in (candidates or mime.text().splitlines())[:200]:
             try:
-                result.append(validate_url(value))
-            except ValueError:
+                if value.lower().startswith('magnet:') or (os.path.isabs(value) and value.lower().endswith('.torrent')):
+                    from torrent_links import validate_source
+                    result.append(validate_source(value))
+                else:
+                    result.append(validate_url(value))
+            except (OSError, ValueError):
                 continue
         return result
 
@@ -1887,6 +1992,7 @@ class MainWindow(QMainWindow):
                     on_claimed_ack=on_claimed_ack,
                     on_blocked=on_blocked,
                     on_drive=on_drive,
+                    on_magnet=on_url,
                     status_provider=self.manager.bridge_status_summary,
                 )
                 for job in self.manager.jobs.values():
@@ -2191,6 +2297,12 @@ class MainWindow(QMainWindow):
                 break
         if not incoming:
             return False
+        for entry in incoming[:]:
+            if isinstance(entry, str) and entry.lower().startswith('magnet:'):
+                incoming.remove(entry)
+                self.open_torrents(source=entry)
+        if not incoming:
+            return True
         pending_job = self.manager.jobs.get(self._pending_refresh_job_id) if self._pending_refresh_job_id else None
         if pending_job is not None and pending_job.status in RESUMABLE:
             first = incoming.pop(0)
@@ -2345,6 +2457,7 @@ class MainWindow(QMainWindow):
         self._add_menu(menu, 'Pause all', self.pause_all_downloads)
         self._add_menu(menu, 'Resume all', self.resume_all_downloads)
         self._add_menu(menu, 'Speed limit…', self.edit_speed_limits)
+        self._add_menu(menu, 'Torrents…', self.open_torrents)
         self._add_menu(menu, 'Settings…', self.edit_settings)
         menu.addSeparator()
         self._add_menu(menu, 'Show VeloGet', self.show_from_tray)
@@ -2414,7 +2527,9 @@ class MainWindow(QMainWindow):
         if jobs and not self.quit_requested:
             for job in jobs:
                 monitor = self.download_windows.get(job.id)
-                if monitor is not None and monitor.auto_open_check.isChecked():
+                if job.target.lower().endswith('.torrent') and Path(job.target).is_file():
+                    QTimer.singleShot(0, lambda path=job.target: self.open_torrents(source=path))
+                elif monitor is not None and monitor.auto_open_check.isChecked():
                     if Path(job.target).is_file():
                         QDesktopServices.openUrl(QUrl.fromLocalFile(job.target))
                 if not self.manager.settings.show_completion and monitor is not None and monitor.auto_close_check.isChecked():
@@ -2513,7 +2628,7 @@ class MainWindow(QMainWindow):
         now = time.monotonic()
         if not self.preview and now - self._last_scope_sample >= 1.0:
             self._last_scope_sample = now
-            total_speed = sum(self.manager.speed(job) for job in self.manager.jobs.values())
+            total_speed = sum(self.manager.speed(job) for job in self.manager.jobs.values() if job.status in ACTIVE)
             if total_speed > 0 or any(self.throttle.graph.samples):
                 self.throttle.push_speed(total_speed)
         if self.isVisible() and not self.isMinimized():
@@ -2549,7 +2664,12 @@ class MainWindow(QMainWindow):
 
     @property
     def background_busy(self):
-        return self.manager.busy or self.grabber_scheduler.busy
+        return self.manager.busy or self.grabber_scheduler.busy or bool(self.torrents and self.torrents.busy)
+
+    def _close_torrents(self):
+        if self.torrents:
+            self.torrents.shutdown()
+            self.torrents = None
 
     def quit(self):
         self._force_quit = True
@@ -2564,6 +2684,7 @@ class MainWindow(QMainWindow):
             self.hide()
             return
         if self.preview:
+            self._close_torrents()
             self.updates.stop()
             if hasattr(self, 'dialog_material'):
                 self.dialog_material.detach()
@@ -2587,6 +2708,7 @@ class MainWindow(QMainWindow):
                 event.ignore()
                 return
             self.quit_requested = True
+            self._close_torrents()
             self.stop_bridge()
             self.manager.begin_close()
             self.grabber_scheduler.shutdown()
@@ -2597,6 +2719,7 @@ class MainWindow(QMainWindow):
         if hasattr(self, '_col_save_timer'):
             self._col_save_timer.stop()
         self._save_window_geometry()
+        self._close_torrents()
         self.updates.stop()
         self.timer.stop()
         self.stop_bridge()
@@ -2622,13 +2745,28 @@ class MainWindow(QMainWindow):
 
 def main():
     parser = argparse.ArgumentParser(prog=TITLE)
+    parser.add_argument('--torrent', default='', metavar='FILE_OR_MAGNET', help='review a local torrent or magnet link')
     parser.add_argument('--add', action='append', default=[], metavar='URL', help='add a direct download URL')
     parser.add_argument('--folder', default='', metavar='PATH', help='destination for links added by --add')
     parser.add_argument('--queue', default='Main', metavar='NAME', help='queue for links added by --add')
     parser.add_argument('--later', action='store_true', help='hold links added by --add for later')
     parser.add_argument('--smoke-test', action='store_true', help=argparse.SUPPRESS)
+    parser.add_argument('--torrent-self-test', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--tray', action='store_true', help='start in the notification area')
     arguments = parser.parse_args()
+    if arguments.torrent_self_test:
+        import tempfile
+        from tools.torrent_smoke import run_loopback_smoke
+        run_loopback_smoke(tempfile.gettempdir())
+        return 0
+    if len(arguments.add) == 1 and arguments.add[0].lower().startswith('magnet:') and not arguments.torrent:
+        arguments.torrent = arguments.add.pop()
+    if arguments.torrent:
+        from torrent_links import validate_source
+        try:
+            arguments.torrent = validate_source(arguments.torrent)
+        except (ValueError, OSError) as exc:
+            parser.error(str(exc))
     application = QApplication(sys.argv[:1])
     application.setApplicationName(TITLE)
     application.setWindowIcon(QIcon(str(ICON)))
@@ -2641,7 +2779,7 @@ def main():
         logging.basicConfig(filename=directory / 'wayline.log', level=logging.WARNING)
         manager = Manager(directory)
     except QueueInUse:
-        if arguments.tray and not arguments.add:
+        if arguments.tray and not arguments.add and not arguments.torrent:
             return 0
         try:
             forward_launch(directory, arguments)
@@ -2674,15 +2812,21 @@ def main():
         window._force_quit = True
     application.commitDataRequest.connect(end_session)
     window.launch_server = LaunchServer(window)
+    if arguments.torrent:
+        QTimer.singleShot(0, lambda: window.open_torrents(source=arguments.torrent))
     if arguments.add:
         window._start_and_present_jobs(launch_jobs, open_monitor=not arguments.later)
         if not window.tray and not window.download_windows and window.completion_prompt is None:
             window.show()
     elif not arguments.tray or not window.tray:
         window.show()
-        if not manager.settings.onboarding_seen and not arguments.smoke_test and not os.environ.get('WAYLINE_DATA_DIR'):
+        if not arguments.torrent and not manager.settings.onboarding_seen and not arguments.smoke_test and not os.environ.get('WAYLINE_DATA_DIR'):
             QTimer.singleShot(180, window.show_onboarding)
     if arguments.smoke_test:
+        if getattr(sys, 'frozen', False):
+            import libtorrent
+            if not libtorrent.version:
+                raise RuntimeError('The packaged torrent engine did not load.')
         def close_when_idle():
             ready = not manager.settings.queue_paused and any(
                 job.status == 'Queued' and not manager.queue_held(job.queue) for job in manager.jobs.values()

@@ -23,7 +23,8 @@ from proxy_routing import TunedHTTPConnection, TunedHTTPSConnection, build_proxy
 from transfer import (DownloadOptions, DownloadPaused, _Aborted, _CHUNK, _CONTENT_RANGE, _Limiter, _PUBLISH_CHUNK, _Progress,
                       _Redirects, _TIMEOUT, _assembly_dir, _check_file, _clear_work, _digest,
                       _encoding, _length, _origin, _publish_staged_file, _request, _retry_delay,
-                      _retryable, _stop_check, _unique_target_path, _work_dir, _work_entries)
+                      _retryable, _stop_check, _unique_target_path, _work_dir, _work_entries,
+                      _ReceiveBuffer, _read_chunk_size)
 
 
 _PACKET = 188
@@ -203,14 +204,15 @@ class _Http:
         if expected is not None and expected > maximum:
             raise ValueError('An HLS resource exceeds the download size limit.')
         received = 0
+        receiver = _ReceiveBuffer()
         while True:
             if expected is not None and received == expected:
                 break
             _stop_check(self.stop, abort)
-            to_read = min(_CHUNK, maximum - received + 1)
+            to_read = min(_read_chunk_size(self.limiter), maximum - received + 1)
             if expected is not None:
                 to_read = min(to_read, expected - received)
-            block = response.read1(to_read)
+            block = receiver.read(response, to_read)
             if not block:
                 break
             received += len(block)
@@ -547,7 +549,7 @@ def _download_segment(http: _Http, spec: _SegmentSpec, base: str, part: Path,
                 if has_map:
                     for block in blocks:
                         if not checked_mp4:
-                            pending += block
+                            pending += bytes(block)
                             if len(pending) >= 8:
                                 _validate_fmp4_prefix(pending[:8])
                                 checked_mp4 = True
@@ -571,11 +573,13 @@ def _download_segment(http: _Http, spec: _SegmentSpec, base: str, part: Path,
                         raise ValueError('An HLS fMP4 segment was empty.')
                 else:
                     for block in blocks:
-                        data = pending + block
+                        # Most reads end on complete packets. Keep the receive
+                        # view in that common case instead of copying the block.
+                        data = pending + bytes(block) if pending else block
                         end = len(data) // _PACKET * _PACKET
-                        pending = data[end:]
+                        pending = bytes(data[end:])
                         sync = data[:end:_PACKET]
-                        if sync.count(0x47) != len(sync):
+                        if bytes(sync).count(0x47) != len(sync):
                             raise ValueError('An HLS segment is not MPEG-TS media.')
                         if max(data[3:end:_PACKET], default=0) >= 0x40:
                             raise ValueError('An HLS segment contains scrambled MPEG-TS packets.')

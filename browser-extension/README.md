@@ -5,7 +5,7 @@ After installation and pairing, **automatic download handoff** is on by default 
 
 VeloGet leaves new downloads in the browser while the browser flags a suspicious filename or has a security scan pending. A cleared ISO or installer still requires confirmation in VeloGet.
 
-## Strict handoff in 2.0.5
+## Strict handoff in 3.0.0
 
 Once the desktop app confirms it is available, the extension cancels Chrome's native transfer before asking you to review it. This prevents Chrome's filename timeout from saving a buffered file while you decide. The extension can retry a supported link from the interrupted download record. No browser download is resumed by that retry.
 
@@ -54,3 +54,6 @@ Automatic handoff captures non-private HTTP(S) downloads—including redirects, 
 If a site requires login cookies (e.g., private trackers, gated mirrors, or Cloudflare), you can opt in to **Forward browser cookies for logged-in downloads (RAM-only)** in **Desktop connection & capture rules**; cookies are kept strictly in RAM for the active transfer and never written to disk.
 
 Use **Capture all non-webpage downloads**, custom extension filters, site/URL exclusions, **Recent browser activity**, or `Alt+Shift+Y` (**Keep next link in browser**) to fine-tune capture behavior.
+## BitTorrent in VeloGet 3.0
+
+Right-click a magnet link or select its complete text and choose **Download with VeloGet**. The desktop app opens an offline review. Fetching metadata contacts peers, then you can choose files before downloading. Captured `.torrent` files open for review after the file transfer completes. To route normal magnet clicks, choose VeloGet for MAGNET in Windows Default apps.

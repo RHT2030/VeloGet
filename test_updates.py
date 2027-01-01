@@ -17,7 +17,7 @@ from update_feed import Release
 from updates import DAY, launch_installer, seconds_until_check
 
 
-NEW = Release('2.1.0', 40_000_000, 'a' * 64, 'A new release.')
+NEW = Release('3.1.0', 40_000_000, 'a' * 64, 'A new release.')
 
 
 class DailyTests(unittest.TestCase):
@@ -97,7 +97,7 @@ class DailyTests(unittest.TestCase):
         self.assertFalse(self.ctrl.strip.isHidden())
         self.ctrl.show_details(check=True)
         self.wait('available')
-        self.assertIn('2.1.0', self.ctrl.title.text())
+        self.assertIn('3.1.0', self.ctrl.title.text())
         self.assertEqual(self.ctrl.notes.toPlainText(), NEW.notes)
         self.window.tray.showMessage.assert_called_once()
         download.assert_not_called()
@@ -107,7 +107,7 @@ class DailyTests(unittest.TestCase):
         self.ctrl.start()
         self.ctrl.check_due()
         self.assertFalse(self.ctrl.strip.isHidden())
-        self.assertIn('2.1.0', self.ctrl.notice.text())
+        self.assertIn('3.1.0', self.ctrl.notice.text())
         self.assertEqual(check.call_count, 2)
         self.assertIsNone(self.ctrl.pending_install)
         self.window.tray.showMessage.assert_not_called()

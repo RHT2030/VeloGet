@@ -1,5 +1,5 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui" xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
-  <Package Name="VeloGet" Manufacturer="VeloGet Contributors" Version="2.0.5"
+  <Package Name="VeloGet" Manufacturer="VeloGet Contributors" Version="3.0.0"
            Language="1033" Scope="perUser" UpgradeCode="C0C53286-9B66-42E8-A4AA-985469605C99">
     <SummaryInformation Description="VeloGet — Open-Source Windows Download Manager"
                         Manufacturer="VeloGet Contributors"/>
@@ -30,6 +30,20 @@
     <StandardDirectory Id="DesktopFolder"/>
 
     <Feature Id="VeloGet" Title="VeloGet" Level="1">
+      <!-- Advertise the app to Windows without overriding the user's defaults. -->
+      <Component Directory="INSTALLFOLDER" Id="TorrentRegistration" Guid="EA5A3E64-88AB-4C0D-9CD6-E5B6387776C0">
+        <RegistryValue Root="HKCU" Key="Software\RegisteredApplications" Name="VeloGet" Type="string" Value="Software\VeloGet\Capabilities" KeyPath="yes"/>
+        <RegistryValue Root="HKCU" Key="Software\VeloGet\Capabilities" Name="ApplicationName" Type="string" Value="VeloGet"/>
+        <RegistryValue Root="HKCU" Key="Software\VeloGet\Capabilities" Name="ApplicationDescription" Type="string" Value="Review magnet links and BitTorrent downloads in VeloGet."/>
+        <RegistryValue Root="HKCU" Key="Software\VeloGet\Capabilities\FileAssociations" Name=".torrent" Type="string" Value="VeloGet.Torrent"/>
+        <RegistryValue Root="HKCU" Key="Software\VeloGet\Capabilities\URLAssociations" Name="magnet" Type="string" Value="VeloGet.Magnet"/>
+        <RegistryValue Root="HKCU" Key="Software\Classes\.torrent\OpenWithProgids" Name="VeloGet.Torrent" Type="string" Value=""/>
+        <RegistryValue Root="HKCU" Key="Software\Classes\VeloGet.Torrent" Type="string" Value="BitTorrent metadata"/>
+        <RegistryValue Root="HKCU" Key="Software\Classes\VeloGet.Magnet" Type="string" Value="URL:BitTorrent magnet"/>
+        <RegistryValue Root="HKCU" Key="Software\Classes\VeloGet.Magnet" Name="URL Protocol" Type="string" Value=""/>
+        <RegistryValue Root="HKCU" Key="Software\Classes\VeloGet.Torrent\shell\open\command" Type="string" Value="&quot;[INSTALLFOLDER]VeloGet.exe&quot; --torrent=&quot;%1&quot;"/>
+        <RegistryValue Root="HKCU" Key="Software\Classes\VeloGet.Magnet\shell\open\command" Type="string" Value="&quot;[INSTALLFOLDER]VeloGet.exe&quot; --torrent=&quot;%1&quot;"/>
+      </Component>
       <Files Directory="INSTALLFOLDER" Include="$(Payload)\**"/>
       <Component Directory="INSTALLFOLDER" Id="SignInRegistration"
                  Guid="A954F214-CC64-4595-BA8A-F3177D064A34">

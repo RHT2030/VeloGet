@@ -23,7 +23,7 @@ MAX_BODY = 65_536
 MAX_URLS = 100
 MAX_URL_LENGTH = 8_192
 TOKEN_HEADER = "X-Wayline-Token"
-_ENDPOINTS = {"/v1/urls", "/v1/takeover", "/v1/ping", "/v1/pair", "/v1/status", "/v1/drive"}
+_ENDPOINTS = {"/v1/urls", "/v1/takeover", "/v1/ping", "/v1/pair", "/v1/status", "/v1/drive", "/v1/magnet"}
 _PREPARE_TIMEOUT = 20
 _LEASE_TIMEOUT = 120
 _BROWSER_CANCELLED_TTL = 600.0
@@ -291,6 +291,7 @@ class BrowserBridge:
                  on_claimed_ack: Callable[[str], None] | None = None,
                  on_blocked: Callable[[], None] | None = None,
                  on_drive: Callable | None = None,
+                 on_magnet: Callable | None = None,
                  status_provider: Callable[[], dict] | None = None):
         if (
             not isinstance(token, str)
@@ -302,13 +303,14 @@ class BrowserBridge:
             raise TypeError("on_url must be callable.")
         if any(callback is not None and not callable(callback) for callback in
                (on_takeover, on_abandon, on_url_context, verify_takeover, on_activate,
-                on_claimed_ack, on_blocked, on_drive, status_provider)):
+                on_claimed_ack, on_blocked, on_drive, on_magnet, status_provider)):
             raise TypeError("Bridge callbacks must be callable.")
         if not isinstance(port, int) or isinstance(port, bool) or not 0 <= port <= 65535:
             raise ValueError("Invalid bridge port.")
         self.port = port
         self._token = token
         self._on_url = on_url
+        self._on_magnet = on_magnet
         self._on_takeover = on_takeover
         self._on_abandon = on_abandon
         self._on_url_context = on_url_context
@@ -717,7 +719,7 @@ class BrowserBridge:
                             {
                                 "ok": True,
                                 "token": owner._token,
-                                "version": "2.0.5",
+                                "version": "3.0.0",
                                 "port": owner.port,
                                 "takeover": owner._on_takeover is not None,
                             },
@@ -741,7 +743,7 @@ class BrowserBridge:
                                 self.rfile.read(int(lengths[0]))
                             except OSError:
                                 pass
-                        self._reply(200, {"ok": True, "version": "2.0.5", "takeover": owner._on_takeover is not None}, cors=True)
+                        self._reply(200, {"ok": True, "version": "3.0.0", "takeover": owner._on_takeover is not None}, cors=True)
                         return
                     if self.path == "/v1/status":
                         lengths = self.headers.get_all("Content-Length", [])
@@ -777,6 +779,15 @@ class BrowserBridge:
                         data = json.loads(raw.decode("utf-8"))
                         if not isinstance(data, dict):
                             raise ValueError("Supply a JSON object.")
+                        if self.path == "/v1/magnet":
+                            from torrent_links import validate_magnet
+                            magnet = validate_magnet(data.get("magnet"))
+                            if owner._on_magnet is None:
+                                self._reply(409, {"error": "Torrent review is unavailable."}, cors=True)
+                                return
+                            owner._on_magnet(magnet)
+                            self._reply(200, {"ok": True, "accepted": 1}, cors=True)
+                            return
                         if self.path == "/v1/drive":
                             status, payload = owner._drive.handle(data, self.headers.get("Origin"))
                             self._reply(status, payload, cors=True)

@@ -69,6 +69,8 @@ def verify_app(exe, profile, url):
     env = dict(os.environ, WAYLINE_DATA_DIR=str(profile), QT_QPA_PLATFORM='offscreen',
                NO_PROXY='127.0.0.1,localhost')
     subprocess.run([exe, '--smoke-test'], cwd=exe.parent, env=env, check=True, timeout=60)
+    subprocess.run([exe, '--torrent-self-test'], cwd=profile.parent, env=env, check=True, timeout=150)
+    print('Native torrent and magnet loopback test passed inside packaged app.', flush=True)
     profile.mkdir(exist_ok=True)
     (profile/'queue.json').write_text(json.dumps({'jobs': [], 'settings': {
         'show_completion': False, 'show_transfer_window': False, 'clipboard': False,

@@ -4,9 +4,19 @@
 
 ## Install on Windows
 
-Run [VeloGet-Setup-2.0.5-x64.msi](https://github.com/RHT2030/VeloGet/releases/download/v2.0.5/VeloGet-Setup-2.0.5-x64.msi). It installs VeloGet for the current user, creates Start Menu and desktop shortcuts, and includes the Chromium and Firefox extensions. The default installation folder is `%LOCALAPPDATA%\Programs\VeloGet`. The installer is unsigned.
+Run [VeloGet-Setup-3.0.0-x64.msi](https://github.com/RHT2030/VeloGet/releases/download/v3.0.0/VeloGet-Setup-3.0.0-x64.msi). It installs VeloGet for the current user, creates Start Menu and desktop shortcuts, and includes the Chromium and Firefox extensions. The default installation folder is `%LOCALAPPDATA%\Programs\VeloGet`. The installer is unsigned.
 
 By default, VeloGet starts in the system tray at Windows sign-in, watches for copied download links, and shows a completion window with the filename, size and save location. Open **Settings → Integration** to change startup or link detection. Open **Settings → Transfers** to change completion notifications.
+
+### What's new in 3.0.0
+
+- Open **Torrents** or press **Ctrl+T** to review a magnet link or local `.torrent` file. Choose the destination before importing, select files and priorities, and set independent download, upload and seeding limits. Progress includes pieces, peers, seeds, tracker health and ETA. Recovery opens paused.
+- Right-click a magnet link in the Chromium or Firefox extension and choose **Download with VeloGet**. To open ordinary magnet clicks directly in VeloGet, choose it for MAGNET in Windows Settings → Apps → Default apps. The installer offers VeloGet as a handler and leaves existing defaults intact.
+- **Speed limit** now has five direct transfer profiles. **Download health** in a transfer's context menu explains current caps, queue holds and resume support. **Find identical files** in the main menu compares completed files by size and SHA-256 without deleting anything.
+- Large queues draw the visible rows first, reuse parsed duplicate identities and save smaller snapshots. Network reads are batched when data is ready. See the [benchmark report and product comparison](https://github.com/RHT2030/VeloGet/blob/main/docs/performance-3.0.md).
+- Automatic update checks remain limited to once per day. You can still check manually.
+
+**BitTorrent privacy.** Reviewing a local file is offline. Fetching magnet metadata and starting a transfer can expose your IP to peers and trackers. Peers may receive data while you download. Post-download seeding, DHT and peer exchange are off by default. For trackerless magnets, enable DHT under Network & seeding before fetching metadata. Only download files you have permission to share. A torrent is saved in its own folder. Removing it from the list keeps the files. Direct download proxies, quota, automatic antivirus scanning and speed caps do not apply to the separate peer-to-peer engine.
 
 ### Changes in 2.0.5
 
@@ -25,7 +35,7 @@ In **Settings → Integration → VeloGet updates**, you can also select manual 
 - **More file types and better timing.** Updated capture defaults cover unfamiliar file extensions. The extension gives slower servers more time to reply and identifies downloads that cannot be replayed outside the browser.
 - **Private Google Drive files.** When a supported link needs your signed-in session, choose **Connect Google Drive** and grant access to the Drive download host once. Chrome handles authentication and streams the file to VeloGet without passing along your cookies. Leave the transfer tab open until the download finishes. The current limit is 8 GiB per private transfer, and interrupted downloads need a fresh request from Drive.
 
-**Upgrade** — Quit VeloGet from the system tray, run the MSI, reopen VeloGet and reload the installed extension at `chrome://extensions` or `edge://extensions`. In Firefox, reload the temporary add-on. Confirm version 2.0.5 and check that automatic handoff is enabled.
+**Upgrade** — Quit VeloGet from the system tray, run the MSI, reopen VeloGet and reload the installed extension at `chrome://extensions` or `edge://extensions`. In Firefox, reload the temporary add-on. Confirm version 3.0.0 and check that automatic handoff is enabled.
 
 Chrome and Firefox control what extensions can intercept. Private windows, explicit exclusions, other extensions, browser security checks and files that already finished can prevent capture. When the desktop app is offline, the browser can still download normally. See the [extension guide](browser-extension/README.md).
 
@@ -65,7 +75,7 @@ VeloGet retains original URLs, including query parameters, in local queue histor
 
 ## Build from Source (Windows x64)
 
-Requirements: 64-bit **Python 3.13+**, **Node.js** (for browser extension tests), and **.NET SDK** (for the optional `.msi` installer).
+Use 64-bit **Python 3.13** with a compatible native libtorrent wheel, **Node.js** for extension tests and the **.NET SDK** for the Windows installer.
 
 ```powershell
 # 1. Install build dependencies

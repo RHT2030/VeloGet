@@ -45,6 +45,7 @@ class BridgeTests(unittest.TestCase):
         self.abandoned = []
         self.activated = []
         self.bridge = BrowserBridge("local-test-token", self.received.append, port=0,
+                                    on_magnet=self.received.append,
                                     on_takeover=lambda *args: self.queued.append(args),
                                     on_abandon=self.abandoned.append,
                                     verify_takeover=lambda _url, expected: expected == 100,
@@ -65,6 +66,17 @@ class BridgeTests(unittest.TestCase):
             return response.status, response.getheaders(), response.read()
         finally:
             connection.close()
+
+    def test_magnet_is_separate_authenticated_review_only(self):
+        url = "magnet:?xt=urn:btih:" + "a" * 40
+        for bad in ("file:///C:/a.torrent", "magnet:?xt=bad", url + "\r\n", None):
+            self.assertEqual(self.request({"magnet": bad}, path="/v1/magnet")[0], 400)
+        self.assertNotEqual(self.request({"magnet": url}, path="/v1/magnet",
+                                         headers={"X-Wayline-Token": "wrong"})[0], 200)
+        self.assertFalse(self.received)
+        self.assertEqual(self.request({"magnet": url}, path="/v1/magnet")[0], 200)
+        self.assertEqual(self.received, [url])
+        self.assertFalse(self.queued)
 
     def test_drive_requires_token_and_owning_extension_origin(self):
         arrivals = []
@@ -218,7 +230,7 @@ class BridgeTests(unittest.TestCase):
         status, _, body = self.request({}, path="/v1/ping", headers={"Origin": CHROMIUM_ORIGIN})
         self.assertEqual(status, 200)
         payload = json.loads(body)
-        self.assertEqual(payload, {"ok": True, "version": "2.0.5", "takeover": True})
+        self.assertEqual(payload, {"ok": True, "version": "3.0.0", "takeover": True})
 
     def test_takeover_rejects_ineligible_inputs_and_expired_prepare(self):
         for values in ({"filename": "bad.bat"}, {"filename": "page.html"}, {"filename": "app.application"},
@@ -366,7 +378,7 @@ class BridgeTests(unittest.TestCase):
                     body = json.loads(resp.read())
                     self.assertEqual(resp.status, 200)
                     self.assertEqual(body, {"ok": True, "token": "local-test-token",
-                                            "version": "2.0.5", "port": self.port, "takeover": True})
+                                            "version": "3.0.0", "port": self.port, "takeover": True})
                 finally:
                     connection.close()
         self.assertTrue(self.bridge.extension_paired)
@@ -429,7 +441,7 @@ class BridgeTests(unittest.TestCase):
         # /v1/ping stays backward-compatible.
         ping_code, _, ping_body = self.request({}, path="/v1/ping", headers={"Origin": CHROMIUM_ORIGIN})
         self.assertEqual(ping_code, 200)
-        self.assertEqual(json.loads(ping_body), {"ok": True, "version": "2.0.5", "takeover": True})
+        self.assertEqual(json.loads(ping_body), {"ok": True, "version": "3.0.0", "takeover": True})
 
 
 class DiscoveryTests(unittest.TestCase):

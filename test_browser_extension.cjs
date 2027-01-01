@@ -787,6 +787,18 @@ test("Drive fallback resumes on expiry or when its local prompt cannot open", as
   }
 });
 
+test("magnet context actions only send a valid link for desktop review", async () => {
+  for (const firefox of [false, true]) {
+    const browser = load({firefox, automatic: false});
+    await Promise.all(browser.api.runtime.onInstalled.emit());
+    const magnet = "magnet:?xt=urn:btih:" + "a".repeat(40);
+    for (const linkUrl of ["magnet:?xt=wrong", magnet]) {
+      await Promise.all(browser.api.contextMenus.onClicked.emit({menuItemId: "wayline-send", linkUrl}));
+    }
+    assert.deepEqual(browser.requests, [{magnet}]);
+  }
+});
+
 test("a single context command sends a direct URL without starting Chrome", async () => {
   for (const firefox of [false, true]) {
     const browser = load({firefox, automatic: false});

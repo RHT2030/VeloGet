@@ -29,7 +29,7 @@ foreach ($WaylineManifestName in $WaylineManifests.Values) {
 Push-Location -LiteralPath $WaylineRoot
 try {
     python -m PyInstaller --noconfirm --windowed --onedir `
-        --name 'VeloGet' `
+        --name 'VeloGet' --hidden-import libtorrent `
         --icon $WaylineIcon `
         --version-file $WaylineVersion `
         --add-data "$WaylineArtwork;assets" --add-data "$WaylineIcon;assets" --add-data "$WaylineControls;assets/controls" `
